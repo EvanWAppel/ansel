@@ -66,9 +66,11 @@ machinery are mocked (see `tests/test_review.py` for the pattern).
   reads and writes always agree (see DECISIONS.md).
 - ✅ AI suggestions — Codex (`codex exec`, read-only, ephemeral) drafts a
   caption + keywords per still photo, preferring `config.toml` vocabulary;
-  they're the prompt defaults (Enter accepts, `s` skips, `+` adds keywords).
-  Prefetched 2 photos ahead; any key skips a slow one; failures are shown and
-  the photo is captioned by hand. On by default, `--no-ai` to disable.
+  they're the prompt defaults (Enter accepts, `s` skips, `+` adds keywords,
+  `-` clears them). The photo goes through BMP to strip EXIF/GPS, and Codex runs
+  with user config and tools off. Prefetched 2 photos ahead, with passed photos'
+  jobs cancelled; any key skips a slow one. Failures are shown and the photo is
+  captioned by hand; 3 in a row turn AI off. On by default, `--no-ai` to disable.
 
 ## Platform (handed off from _system)
 

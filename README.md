@@ -114,21 +114,25 @@ they become the prompts' defaults:
 
 ```
 Caption (Enter=accept, s=skip, d=delete, q=quit) [Two dogs running on a beach]:
-Keywords (Enter=accept, +more to add, or type your own) [dog, beach, travel]: + g
+Keywords (Enter=accept, +more to add, - for none, or type your own) [dog, beach, travel]: + g
 → dog, beach, travel, guitar
 ```
 
-Press Enter to accept, type to replace, or start the keywords with `+` to add
-to the draft. Codex is asked to reuse your `config.toml` keywords when they
+Press Enter to accept or type to replace. For keywords, start with `+` to add
+to the draft, or enter `-` for none. Codex is asked to reuse your `config.toml` keywords when they
 fit, so tags stay consistent.
 
-How it works: ansel converts the photo to a JPEG no larger than 1024px and runs
-`codex exec` on it, read-only and ephemeral, under your own Codex login. **Each
-still photo is sent to OpenAI.** Videos and photos with no local file get no
+How it works: ansel converts the photo to a JPEG no larger than 1024px, going
+through BMP so that GPS location and camera EXIF data are removed. It then runs
+`codex exec` on the JPEG under your own Codex login. The session is ephemeral,
+your Codex config, MCP servers and rules are ignored, and the shell, apps,
+plugins and browser tools are turned off, so Codex can only look at the image.
+**Each still photo, minus its metadata, is sent to OpenAI.** Videos and photos with no local file get no
 suggestion. A suggestion takes about 10 seconds, so ansel works two photos
 ahead while you review. If you catch up, a spinner shows; press any key to
 carry on without the suggestion. If Codex fails, ansel prints the reason and
-you caption that photo yourself. `--no-ai` turns it all off.
+you caption that photo yourself. After 3 failures in a row (for example, when
+you're not logged in), AI turns off for the rest of the session. `--no-ai` turns it all off.
 
 Photos whose originals aren't on disk (iCloud "Optimize Storage") preview
 from a local derivative when one exists; otherwise ansel says so and you can

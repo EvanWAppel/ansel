@@ -140,3 +140,9 @@ mistakes would land straight in the library. On-by-default sends every
 reviewed still photo to OpenAI; the user accepted that explicitly, and
 `--no-ai` is the opt-out.
 
+To keep what is sent down to the pixels, the image goes through BMP, which
+drops EXIF. A direct `sips` JPEG conversion was tested and kept the GPS
+coordinates. Codex also runs with `--ignore-user-config`, so the model can't
+reach the user's MCP servers, and with its shell and other tools disabled. The
+cost is that ansel can't use Codex config such as a preferred model.
+

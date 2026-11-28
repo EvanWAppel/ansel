@@ -508,10 +508,14 @@ class FakeSuggester:
     def __init__(self, results: dict[str, Suggestion | Exception]) -> None:
         self.results = results
         self.prefetched: list[str] = []
+        self.retained: list[set[str]] = []
 
     def prefetch(self, uuid: str, path: Path) -> None:
         if uuid not in self.prefetched:
             self.prefetched.append(uuid)
+
+    def retain(self, uuids: set[str]) -> None:
+        self.retained.append(set(uuids))
 
     def future(self, uuid: str) -> Future[Suggestion] | None:
         if uuid not in self.prefetched or uuid not in self.results:
@@ -658,3 +662,75 @@ def test_any_key_goes_on_without_a_slow_suggestion(
 
     assert asked[0] == ("Caption (blank=skip, d=delete, q=quit)", "")
     assert "going on without the AI suggestion" in capsys.readouterr().out
+
+
+def test_passed_photos_jobs_are_dropped(conn, config, spy_photos, prompt_log) -> None:
+    prompt_log(["s", "q"])
+    suggester = FakeSuggester({})
+    photos = [FakePhoto(f"uuid-{n}") for n in range(1, 6)]
+
+    review.run_session(photos, conn, config, suggester)
+
+    assert suggester.retained == [
+        {"uuid-1", "uuid-2", "uuid-3"},
+        {"uuid-2", "uuid-3", "uuid-4"},
+    ]
+
+
+def test_dash_clears_drafted_keywords(conn, config, spy_photos, prompt_log) -> None:
+    asked = prompt_log([ENTER, "-"])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config, FakeSuggester({"uuid-1": DOG}))
+
+    assert "- for none" in asked[1][0]
+    assert spy_photos.calls["write"] == [("uuid-1", DOG.caption, [])]
+
+
+def test_accepted_ai_keywords_are_not_expanded_as_shortcuts(
+    conn, config, spy_photos, prompt_log
+) -> None:
+    # 'g' is a shortcut key; an AI keyword that happens to be "g" must stay "g".
+    odd = Suggestion("A letter", ["g", "sign"])
+    prompt_log([ENTER, "+ t"])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config, FakeSuggester({"uuid-1": odd}))
+
+    assert spy_photos.calls["write"] == [("uuid-1", "A letter", ["g", "sign", "travel"])]
+
+
+def test_ai_turns_off_after_repeated_failures(
+    conn, config, spy_photos, prompt_log, capsys
+) -> None:
+    broken = RuntimeError("codex exited 1: not logged in")
+    results: dict[str, Suggestion | Exception] = {f"uuid-{n}": broken for n in range(1, 4)}
+    results["uuid-4"] = DOG
+    suggester = FakeSuggester(results)
+    asked = prompt_log(["", "", "", ""])
+    photos = [FakePhoto(f"uuid-{n}") for n in range(1, 5)]
+
+    review.run_session(photos, conn, config, suggester)
+
+    out = capsys.readouterr().out
+    assert out.count("AI suggestion failed") == 3
+    assert "AI suggestions off for the rest of this session" in out
+    assert asked[3] == ("Caption (blank=skip, d=delete, q=quit)", "")  # no draft for photo 4
+    assert suggester.retained[-1] == set()  # everything cancelled
+
+
+def test_a_success_resets_the_ai_failure_count(
+    conn, config, spy_photos, prompt_log, capsys
+) -> None:
+    broken = RuntimeError("codex hiccup")
+    results: dict[str, Suggestion | Exception] = {
+        "uuid-1": broken,
+        "uuid-2": broken,
+        "uuid-3": DOG,
+        "uuid-4": broken,
+        "uuid-5": broken,
+    }
+    prompt_log(["", "", "s", "", ""])
+    photos = [FakePhoto(f"uuid-{n}") for n in range(1, 6)]
+
+    review.run_session(photos, conn, config, FakeSuggester(results))
+
+    assert "AI suggestions off" not in capsys.readouterr().out

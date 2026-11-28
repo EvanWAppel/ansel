@@ -281,3 +281,56 @@ def test_config_flag_and_env_choose_config_file(
     assert result.exit_code == 0, result.output
     assert env_cfg.exists()
     assert not (tmp_path / "config.toml").exists()
+
+
+@pytest.fixture
+def sessions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], object]]:
+    """Patch out the review loop; record (uuids, suggester) per session."""
+    calls: list[tuple[list[str], object]] = []
+
+    def fake_run_session(photos, _conn, _config, suggester=None) -> None:
+        calls.append(([p.uuid for p in photos], suggester))
+
+    monkeypatch.setattr(cli, "run_session", fake_run_session)
+    return calls
+
+
+@pytest.fixture
+def codex_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+
+
+@pytest.mark.parametrize("command", [["review"], ["chunk", "--month", "2024-05"], ["random"]])
+def test_ai_suggestions_on_by_default(
+    command, db_path, library, runner, sessions, codex_installed, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
+    result = runner.invoke(cli.main, command)
+    assert result.exit_code == 0, result.output
+    assert isinstance(sessions[0][1], cli.suggest.Prefetcher)
+    assert "sent to OpenAI" in result.output
+
+
+@pytest.mark.parametrize("command", [["review"], ["chunk", "--month", "2024-05"], ["random"]])
+def test_no_ai_flag_turns_suggestions_off(
+    command, db_path, library, runner, sessions, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: None)  # not needed when off
+    result = runner.invoke(cli.main, [*command, "--no-ai"])
+    assert result.exit_code == 0, result.output
+    assert sessions[0][1] is None
+    assert "OpenAI" not in result.output
+
+
+def test_missing_codex_fails_loudly_before_loading(
+    db_path, runner, sessions, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(cli, "_load_photos", lambda _m: pytest.fail("loaded the library"))
+    result = runner.invoke(cli.main, ["review"])
+    assert result.exit_code != 0
+    assert "codex" in result.output
+    assert "--no-ai" in result.output
+    assert sessions == []

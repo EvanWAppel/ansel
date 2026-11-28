@@ -64,6 +64,11 @@ machinery are mocked (see `tests/test_review.py` for the pattern).
   `ANSEL_DB`/`ANSEL_CONFIG` env vars (flag wins, `~` expanded); defaults
   unchanged. No `--library`: ansel follows the library Photos last opened, so
   reads and writes always agree (see DECISIONS.md).
+- ✅ AI suggestions — Codex (`codex exec`, read-only, ephemeral) drafts a
+  caption + keywords per still photo, preferring `config.toml` vocabulary;
+  they're the prompt defaults (Enter accepts, `s` skips, `+` adds keywords).
+  Prefetched 2 photos ahead; any key skips a slow one; failures are shown and
+  the photo is captioned by hand. On by default, `--no-ai` to disable.
 
 ## Platform (handed off from _system)
 

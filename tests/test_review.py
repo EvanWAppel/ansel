@@ -18,6 +18,7 @@ order.
 
 from __future__ import annotations
 
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ import pytest
 
 from ansel import db, review
 from ansel.config import Config
+from ansel.suggest import Suggestion
 
 
 @dataclass
@@ -493,3 +495,166 @@ def test_ctrl_c_at_keep_going_prompt_exits_cleanly(
 
     assert db.all_statuses(conn) == {"uuid-1": "error"}
     assert "Interrupted — progress saved." in capsys.readouterr().out
+
+
+# --- AI suggestions -------------------------------------------------------------
+
+ENTER = None  # in ``prompt_log`` answers: press Enter, i.e. take the prompt's default
+
+
+class FakeSuggester:
+    """Stand-in for ``suggest.Prefetcher``: hands back already-finished futures."""
+
+    def __init__(self, results: dict[str, Suggestion | Exception]) -> None:
+        self.results = results
+        self.prefetched: list[str] = []
+
+    def prefetch(self, uuid: str, path: Path) -> None:
+        if uuid not in self.prefetched:
+            self.prefetched.append(uuid)
+
+    def future(self, uuid: str) -> Future[Suggestion] | None:
+        if uuid not in self.prefetched or uuid not in self.results:
+            return None
+        future: Future[Suggestion] = Future()
+        result = self.results[uuid]
+        if isinstance(result, Exception):
+            future.set_exception(result)
+        else:
+            future.set_result(result)
+        return future
+
+
+@pytest.fixture
+def prompt_log(monkeypatch: pytest.MonkeyPatch):
+    """Like ``scripted_prompts``, but records (text, default) and ENTER takes the default."""
+
+    def install(answers: list[str | None]) -> list[tuple[str, str]]:
+        queue = list(answers)
+        asked: list[tuple[str, str]] = []
+
+        def fake_prompt(text: str, default: str = "", **_kw: object) -> str:
+            asked.append((text, default))
+            answer = queue.pop(0)
+            return default if answer is None else answer
+
+        monkeypatch.setattr(click, "prompt", fake_prompt)
+        return asked
+
+    return install
+
+
+DOG = Suggestion("A dog on the beach", ["dog", "beach", "travel"])
+
+
+def test_enter_accepts_ai_caption_and_keywords(conn, config, spy_photos, prompt_log) -> None:
+    asked = prompt_log([ENTER, ENTER])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config, FakeSuggester({"uuid-1": DOG}))
+
+    assert asked[0] == ("Caption (Enter=accept, s=skip, d=delete, q=quit)", DOG.caption)
+    assert asked[1][1] == "dog, beach, travel"
+    assert spy_photos.calls["write"] == [("uuid-1", DOG.caption, DOG.keywords)]
+    assert db.all_statuses(conn) == {"uuid-1": "done"}
+
+
+def test_typed_answers_replace_ai_suggestion(conn, config, spy_photos, prompt_log) -> None:
+    prompt_log(["My own caption", "g, park"])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config, FakeSuggester({"uuid-1": DOG}))
+
+    assert spy_photos.calls["write"] == [("uuid-1", "My own caption", ["guitar", "park"])]
+
+
+def test_plus_adds_to_ai_keywords(conn, config, spy_photos, prompt_log) -> None:
+    prompt_log([ENTER, "+ g, dog, sunset"])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config, FakeSuggester({"uuid-1": DOG}))
+
+    keywords = spy_photos.calls["write"][0][2]
+    assert keywords == ["dog", "beach", "travel", "guitar", "sunset"]
+
+
+def test_s_skips_with_a_suggestion(conn, config, spy_photos, prompt_log) -> None:
+    prompt_log(["s"])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config, FakeSuggester({"uuid-1": DOG}))
+
+    assert db.all_statuses(conn) == {"uuid-1": "skipped"}
+    assert spy_photos.calls["write"] == []
+
+
+def test_s_skips_without_a_suggestion(conn, config, spy_photos, prompt_log) -> None:
+    prompt_log(["s"])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config)
+
+    assert db.all_statuses(conn) == {"uuid-1": "skipped"}
+
+
+def test_without_suggester_prompts_are_unchanged(conn, config, spy_photos, prompt_log) -> None:
+    asked = prompt_log(["a caption", ""])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config)
+
+    assert asked[0] == ("Caption (blank=skip, d=delete, q=quit)", "")
+    assert asked[1][1] == ""
+
+
+def test_suggestion_failure_is_shown_and_review_goes_on(
+    conn, config, spy_photos, prompt_log, capsys
+) -> None:
+    asked = prompt_log(["", ""])  # blank still skips when there's no draft
+    suggester = FakeSuggester(
+        {"uuid-1": RuntimeError("codex exited 1: not logged in"), "uuid-2": DOG}
+    )
+
+    review.run_session([FakePhoto("uuid-1"), FakePhoto("uuid-2")], conn, config, suggester)
+
+    out = capsys.readouterr().out
+    assert "AI suggestion failed (codex exited 1: not logged in)" in out
+    assert asked[0] == ("Caption (blank=skip, d=delete, q=quit)", "")
+    # Photo 2 still gets its suggestion offered.
+    assert asked[1] == ("Caption (Enter=accept, s=skip, d=delete, q=quit)", DOG.caption)
+
+
+def test_prefetches_current_photo_and_two_ahead(conn, config, spy_photos, prompt_log) -> None:
+    prompt_log(["q"])
+    suggester = FakeSuggester({})
+    photos = [FakePhoto(f"uuid-{n}") for n in range(1, 6)]
+
+    review.run_session(photos, conn, config, suggester)
+
+    assert suggester.prefetched == ["uuid-1", "uuid-2", "uuid-3"]
+
+
+def test_videos_and_missing_files_get_no_suggestion(
+    conn, config, spy_photos, prompt_log, monkeypatch
+) -> None:
+    paths = {"uuid-1": Path("/x/clip.mov"), "uuid-2": None, "uuid-3": Path("/x/a.heic")}
+    monkeypatch.setattr(review, "display_path", lambda photo: paths[photo.uuid])
+    prompt_log(["", "", ""])
+    suggester = FakeSuggester({})
+    photos = [FakePhoto(u) for u in paths]
+
+    review.run_session(photos, conn, config, suggester)
+
+    assert suggester.prefetched == ["uuid-3"]
+
+
+def test_any_key_goes_on_without_a_slow_suggestion(
+    conn, config, spy_photos, prompt_log, monkeypatch, capsys
+) -> None:
+    pending: Future[Suggestion] = Future()  # never finishes
+
+    class SlowSuggester(FakeSuggester):
+        def future(self, uuid: str) -> Future[Suggestion] | None:
+            return pending
+
+    monkeypatch.setattr(review, "_key_pressed", lambda _timeout: True)
+    asked = prompt_log([""])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config, SlowSuggester({}))
+
+    assert asked[0] == ("Caption (blank=skip, d=delete, q=quit)", "")
+    assert "going on without the AI suggestion" in capsys.readouterr().out

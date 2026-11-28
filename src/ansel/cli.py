@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import random as random_module
 import re
+import shutil
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from sqlite3 import Connection
 from typing import TYPE_CHECKING, TextIO
 
 import click
 
-from ansel import db, report
-from ansel.config import ensure_config, load_config
+from ansel import db, report, suggest
+from ansel.config import Config, ensure_config, load_config
 from ansel.review import run_session
 
 if TYPE_CHECKING:
@@ -53,7 +56,28 @@ def _load_photos(month: str | None) -> list[osxphotos.PhotoInfo]:
     return photos
 
 
-def _run_review(paths: Paths, month: str | None) -> None:
+def _require_codex(ai: bool) -> None:
+    """Fail before the slow library load if suggestions are on but Codex isn't installed."""
+    if ai and shutil.which("codex") is None:
+        raise click.ClickException(
+            "AI suggestions need the Codex CLI, but `codex` isn't on PATH."
+            " Install it and run `codex login`, or pass --no-ai."
+        )
+
+
+def _session(batch: list[osxphotos.PhotoInfo], conn: Connection, config: Config, ai: bool) -> None:
+    """Run the review loop, with Codex suggestions prefetched when ``ai`` is on."""
+    if not ai:
+        run_session(batch, conn, config)
+        return
+    click.echo("AI suggestions on — each still photo is sent to OpenAI via Codex (--no-ai: off).")
+    runner = functools.partial(suggest.suggest, shortcuts=config.shortcuts)
+    with suggest.Prefetcher(runner) as prefetcher:
+        run_session(batch, conn, config, prefetcher)
+
+
+def _run_review(paths: Paths, month: str | None, ai: bool) -> None:
+    _require_codex(ai)
     config = load_config(ensure_config(paths.config))
     conn = db.connect(paths.db)
     photos = _load_photos(month)
@@ -64,8 +88,15 @@ def _run_review(paths: Paths, month: str | None) -> None:
         click.echo(f"Nothing left to review {scope}🎉")
         return
     click.echo(f"{len(pending)} photo(s) to review. Shortcuts: {config.shortcuts}")
-    run_session(pending, conn, config)
+    _session(pending, conn, config, ai)
 
+
+_ai_option = click.option(
+    "--ai/--no-ai",
+    default=True,
+    show_default=True,
+    help="Pre-fill caption and keywords with Codex suggestions (sends photos to OpenAI).",
+)
 
 _PATH = click.Path(dir_okay=False, path_type=Path)
 
@@ -100,10 +131,11 @@ def main(ctx: click.Context, db_path: Path | None, config_path: Path | None) -> 
 
 
 @main.command()
+@_ai_option
 @click.pass_obj
-def review(paths: Paths) -> None:
+def review(paths: Paths, ai: bool) -> None:
     """Review all unreviewed photos, oldest first."""
-    _run_review(paths, None)
+    _run_review(paths, None, ai)
 
 
 @main.command(name="random")
@@ -113,14 +145,16 @@ def review(paths: Paths) -> None:
     show_default=True,
     help="How many random photos to pull into the session.",
 )
+@_ai_option
 @click.pass_obj
-def random_batch(paths: Paths, count: int) -> None:
+def random_batch(paths: Paths, count: int, ai: bool) -> None:
     """Review a random batch from any period.
 
     Eligible photos are ones never reviewed, plus ones skipped more than a
     week ago (a skip means "not now, ask me again later"). Captioned,
     marked-for-deletion, and errored photos never resurface.
     """
+    _require_codex(ai)
     config = load_config(ensure_config(paths.config))
     conn = db.connect(paths.db)
     photos = _load_photos(None)
@@ -134,17 +168,18 @@ def random_batch(paths: Paths, count: int) -> None:
         f"{len(batch)} random photo(s) this session"
         f" ({len(pending)} eligible). Shortcuts: {config.shortcuts}"
     )
-    run_session(batch, conn, config)
+    _session(batch, conn, config, ai)
 
 
 @main.command()
 @click.option("--month", required=True, help="Restrict the session to one month (YYYY-MM).")
+@_ai_option
 @click.pass_obj
-def chunk(paths: Paths, month: str) -> None:
+def chunk(paths: Paths, month: str, ai: bool) -> None:
     """Review only photos from one month, so sessions have a natural finish line."""
     if not _MONTH_RE.fullmatch(month):
         raise click.BadParameter("expected YYYY-MM, e.g. 2024-05", param_hint="--month")
-    _run_review(paths, month)
+    _run_review(paths, month, ai)
 
 
 @main.command()

@@ -163,3 +163,20 @@ slow load, so ansel raises instead, and the version floor marks the version
 tested. The date-bounded query was measured too, and it saved nothing (0.02s
 either way), because filtering in memory is already nearly free.
 
+## Undo: in-session only, and the deletion album is never rebuilt
+
+**Chose:** a `u` key that steps back through the current session, using the
+"before" caption and keywords osxphotos already holds in memory. Undoing a
+delete leaves the photo in "Marked for Deletion" and says so. **Rejected:** an
+`ansel undo` command that works after the session; using photoscript's
+`Album.remove()` to take the photo out of the album automatically.
+
+An undo after the session would need the "before" values stored, which means
+new schema in a DB the mac app shares, to cover a case `ansel redo` mostly
+handles already. To cover the last photo, the session ends with a finish
+prompt, which costs every session one extra Enter. `Album.remove()` doesn't remove anything:
+Photos' AppleScript can't do that, so photoscript deletes the album and builds
+a new one without the photo. That is slow on a big album, changes the album's
+identity, and could leave it broken if the bridge fails partway. Asking the
+user to remove one photo by hand is cheap and safe.
+

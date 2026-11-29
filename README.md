@@ -93,6 +93,7 @@ albums, and any existing caption/keywords, then prompts twice:
 | Enter        | accept the AI draft caption (blank skips when there's no draft) |
 | `s`          | skip this photo                                         |
 | `d`          | mark for deletion (see below)                           |
+| `u`          | undo the previous photo's answer and go back to it (repeatable) |
 | `q`          | quit the session; everything answered so far is saved   |
 
 **2. Keywords** — comma-separated. Tokens matching a shortcut in
@@ -139,6 +140,31 @@ from a local derivative when one exists; otherwise ansel says so and you can
 caption blind or skip. (A video that hasn't been downloaded may only have a
 still-image derivative locally, so it previews as an image rather than
 playing.)
+
+### Undo
+
+`u` at the caption prompt reverts the previous photo and shows it again.
+Press it again to keep stepping back through this session:
+
+- **captioned:** the photo's original caption and keywords are restored in
+  Photos. Keywords ansel added are removed, and ones it already had are kept.
+- **skipped:** the skip is forgotten.
+- **marked for deletion:** the mark is forgotten, but the photo stays in
+  "Marked for Deletion". Photos can't remove a photo from an album without
+  rebuilding the album, so remove it there by hand.
+- **failed write:** the original caption and keywords are restored, in case
+  part of the write went through, and the error is cleared.
+
+After the last photo, ansel asks `Done — Enter to finish, u to undo the last
+photo`, so the final answer can be undone too. Undo works only within a
+session. Afterwards, use `ansel redo <uuid>` to review a photo again.
+
+Two things to know:
+
+- Undo restores the photo as it was when the session loaded. Any edits you
+  made to that photo by hand in Photos during the session are overwritten.
+- Restoring a photo to no keywords or no caption can take a few seconds,
+  because photoscript checks and retries the change.
 
 ### Skipping: permanent vs. "ask me later"
 

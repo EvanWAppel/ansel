@@ -12,6 +12,7 @@ import termios
 import tty
 from collections.abc import Generator
 from concurrent.futures import Future
+from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Protocol
@@ -27,6 +28,7 @@ from ansel.photos import (
     is_video,
     mark_for_deletion,
     open_preview,
+    restore_metadata,
     write_metadata,
 )
 from ansel.suggest import LOOKAHEAD, Suggestion
@@ -40,6 +42,8 @@ SYSTEMIC_KINDS = frozenset({"permission", "not-running"})
 FAILURE_STREAK_LIMIT = 2
 # AI suggestion failures in a row (e.g. Codex not logged in) before turning AI off.
 AI_FAILURE_LIMIT = 3
+# Asked after the last photo, so it can still be undone.
+FINISH_PROMPT = "Done — Enter to finish, u to undo the last photo"
 
 
 if TYPE_CHECKING:
@@ -54,6 +58,17 @@ class Suggester(Protocol):
     def future(self, uuid: str) -> Future[Suggestion] | None: ...
 
     def retain(self, uuids: set[str]) -> None: ...
+
+
+@dataclass(frozen=True)
+class Step:
+    """One answered photo, with what it looked like before, so `u` can revert it."""
+
+    index: int
+    uuid: str
+    status: str  # done, skipped, delete, error-write, or error-mark
+    caption: str | None
+    keywords: list[str]
 
 
 def describe(photo: osxphotos.PhotoInfo) -> str:
@@ -79,12 +94,13 @@ def run_session(
     """Review photos one at a time, committing progress to SQLite after each.
 
     For every photo: open a Quick Look preview, show existing metadata, prompt
-    for a caption ('s' or blank skips, 'd' marks for deletion, 'q' quits
-    cleanly) and keywords (shortcuts and freeform mixed), then write via
-    photoscript. With a ``suggester``, an AI-drafted caption and keywords are
-    the prompts' defaults (Enter accepts; a leading '+' adds to the drafted
-    keywords, '-' clears them), worked on a couple of photos ahead of the
-    current one. Repeated suggestion failures turn AI off for the session.
+    for a caption ('s' or blank skips, 'd' marks for deletion, 'u' undoes the
+    previous answer and goes back to it, 'q' quits cleanly) and keywords
+    (shortcuts and freeform mixed), then write via photoscript. With a
+    ``suggester``, an AI-drafted caption and keywords are the prompts'
+    defaults (Enter accepts; a leading '+' adds to the drafted keywords, '-'
+    clears them), worked on a couple of photos ahead of the current one.
+    Repeated suggestion failures turn AI off for the session.
     AppleScript failures are logged with status 'error' instead of crashing
     the session; after one that looks systemic (or several in a row) the user
     is asked whether to keep going, unless it was the last photo anyway.
@@ -95,15 +111,53 @@ def run_session(
     streak = 0  # consecutive bridge failures
     failures = 0
     ai_failures = 0  # consecutive suggestion failures
+    # Each photo's final suggestion outcome, so revisiting via `u` neither waits
+    # nor counts a failure twice.
+    outcomes: dict[str, tuple[Suggestion | None, bool]] = {}
+    history: list[Step] = []
+    i = 0  # index of the current photo
+
+    def answered(status: str) -> None:
+        """Remember the current photo's answer for undo and move to the next photo."""
+        nonlocal i
+        history.append(Step(i, photo.uuid, status, photo.description, list(photo.keywords)))
+        i += 1
+
+    def undo_last() -> bool:
+        """Revert the most recent answer and go back to it; False if Photos refused."""
+        nonlocal i, failures, streak
+        step = history[-1]
+        if not _undo(conn, step):
+            return False
+        history.pop()
+        if step.status.startswith("error"):
+            failures -= 1
+            streak = max(streak - 1, 0)
+        i = step.index
+        return True
+
     try:
-        for i, photo in enumerate(photos, start=1):
-            click.echo(f"\n[{i}/{total}] {describe(photo)}")
+        while True:
+            if i == total:
+                # Last chance to undo the final photo before the session ends.
+                if not history:
+                    break
+                choice = click.prompt(FINISH_PROMPT, default="", show_default=False)
+                if choice.strip().lower() == "u":
+                    undo_last()
+                    continue
+                break
+
+            photo = photos[i]
+            n = i + 1  # 1-based, for display
+            click.echo(f"\n[{n}/{total}] {describe(photo)}")
 
             if viewer is not None:
                 viewer.close()
                 viewer = None
             if suggester is not None:
-                window = photos[i - 1 : i + LOOKAHEAD]
+                # The previous photo stays too, so stepping back with `u` reuses its draft.
+                window = photos[max(i - 1, 0) : n + LOOKAHEAD]
                 suggester.retain({p.uuid for p in window})
                 for upcoming in window:
                     _prefetch(suggester, upcoming)
@@ -115,27 +169,47 @@ def run_session(
             else:
                 viewer = open_preview(path)
 
-            suggestion, failed = _suggestion_for(suggester, photo.uuid)
-            if suggestion is not None:
-                ai_failures = 0
-            elif failed:
-                ai_failures += 1
-                if suggester is not None and ai_failures >= AI_FAILURE_LIMIT:
-                    click.echo(
-                        f"  ! {ai_failures} AI suggestions failed in a row —"
-                        " AI suggestions off for the rest of this session"
-                    )
-                    suggester.retain(set())
-                    suggester = None
-            if suggestion is not None and suggestion.caption:
-                caption = click.prompt(
-                    "Caption (Enter=accept, s=skip, d=delete, q=quit)",
-                    default=suggestion.caption,
-                ).strip()
+            if photo.uuid in outcomes:
+                suggestion, _ = outcomes[photo.uuid]
             else:
-                caption = click.prompt(
-                    "Caption (blank=skip, d=delete, q=quit)", default="", show_default=False
-                ).strip()
+                suggestion, failed = _suggestion_for(suggester, photo.uuid)
+                if suggestion is not None or failed:
+                    outcomes[photo.uuid] = (suggestion, failed)
+                if suggestion is not None:
+                    ai_failures = 0
+                elif failed:
+                    ai_failures += 1
+                    if suggester is not None and ai_failures >= AI_FAILURE_LIMIT:
+                        click.echo(
+                            f"  ! {ai_failures} AI suggestions failed in a row —"
+                            " AI suggestions off for the rest of this session"
+                        )
+                        suggester.retain(set())
+                        suggester = None
+
+            went_back = False
+            while True:
+                if suggestion is not None and suggestion.caption:
+                    caption = click.prompt(
+                        "Caption (Enter=accept, s=skip, d=delete, u=undo, q=quit)",
+                        default=suggestion.caption,
+                    ).strip()
+                else:
+                    caption = click.prompt(
+                        "Caption (blank=skip, d=delete, u=undo, q=quit)",
+                        default="",
+                        show_default=False,
+                    ).strip()
+                if caption.lower() != "u":
+                    break
+                if not history:
+                    click.echo("  (nothing to undo yet)")
+                elif undo_last():
+                    went_back = True
+                    break
+                # Nothing to undo, or Photos refused: ask again for this photo.
+            if went_back:
+                continue
             if caption.lower() == "q":
                 click.echo("Quitting — progress saved.")
                 return
@@ -147,7 +221,8 @@ def run_session(
                     streak += 1
                     failures += 1
                     advice = _report_bridge_failure("marking", photo.uuid, exc)
-                    if i < total and should_ask_to_stop(advice, streak):
+                    answered("error-mark")
+                    if n < total and should_ask_to_stop(advice, streak):
                         if not _keep_going():
                             return
                         streak = 0
@@ -155,10 +230,12 @@ def run_session(
                 streak = 0
                 db.record(conn, photo.uuid, "delete")
                 click.echo(f"  ✗ added to “{DELETION_ALBUM}” album — batch-delete it in Photos")
+                answered("delete")
                 continue
             if not caption or caption.lower() == "s":
                 db.record(conn, photo.uuid, "skipped")
                 click.echo("  · skipped")
+                answered("skipped")
                 continue
 
             if suggestion is not None and suggestion.keywords:
@@ -180,7 +257,8 @@ def run_session(
                 streak += 1
                 failures += 1
                 advice = _report_bridge_failure("write", photo.uuid, exc)
-                if i < total and should_ask_to_stop(advice, streak):
+                answered("error-write")
+                if n < total and should_ask_to_stop(advice, streak):
                     if not _keep_going():
                         return
                     streak = 0
@@ -192,6 +270,7 @@ def run_session(
                 click.echo(f"  ✓ saved ({', '.join(keywords)})")
             else:
                 click.echo("  ✓ saved")
+            answered("done")
         if failures:
             click.echo(
                 f"\nSession finished — {failures} photo(s) failed to save;"
@@ -204,6 +283,31 @@ def run_session(
     finally:
         if viewer is not None:
             viewer.close()
+
+
+def _undo(conn: Connection, step: Step) -> bool:
+    """Revert one answered photo; returns False (and says why) if Photos refused.
+
+    A saved caption, and a failed write that may have partly landed, are both
+    restored to the photo's original caption and keywords.
+    """
+    if step.status in ("done", "error-write"):
+        try:
+            restore_metadata(step.uuid, step.caption, step.keywords)
+        except Exception as exc:  # AppleScript bridge calls can fail in many ways
+            advice = report.classify_bridge_error(str(exc))
+            fix = f" — {advice.fix}" if advice is not None else ""
+            click.echo(f"  ! undo failed ({exc}){fix}; nothing was undone")
+            return False
+    db.clear(conn, step.uuid)
+    note = {
+        "done": " — original caption and keywords restored in Photos",
+        "error-write": " — original caption and keywords restored in Photos",
+        "delete": f" — it's still in “{DELETION_ALBUM}”; remove it there by hand",
+        "error-mark": f" — check whether it reached “{DELETION_ALBUM}”",
+    }.get(step.status, "")
+    click.echo(f"  ↶ undone{note}")
+    return True
 
 
 def _keywords_with_draft(drafted: list[str], config: Config) -> list[str]:

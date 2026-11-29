@@ -110,3 +110,37 @@ Edit freely; keys aren't limited to single letters.
 uv run pytest        # pure-logic tests only — they never touch your Photos library
 uv run ruff check .
 ```
+
+## Requirements: AI suggestions (2026-11-28)
+
+Goal: tagging is the slow part of a session, so let AI do the first draft and
+keep the human as the reviewer.
+
+- **Engine:** the Codex CLI (`codex exec -i`), on the user's existing Codex
+  login. No API key for ansel to manage.
+- **Workflow:** pre-fill during review. The AI's caption and keywords are the
+  prompt defaults. Nothing reaches Photos without the user seeing the photo and
+  pressing Enter (or editing).
+- **Output:** a draft caption plus keywords. Keywords are freeform, but Codex
+  is asked to reuse `config.toml` shortcut expansions when they fit.
+- **Caption prompt:** Enter accepts the draft and `s` skips. With no draft
+  (AI off, failed, or skipped), blank still skips as before.
+- **Keywords prompt:** Enter accepts, typing replaces, a leading `+` adds to
+  the draft, and `-` means none. Only typed text goes through shortcut
+  expansion.
+- **Latency:** prefetch the current photo and the next 2 in background
+  workers. Drop jobs for photos already passed. If one isn't ready, show a
+  spinner; any key moves on without it, and keys typed while waiting are
+  discarded. Quitting kills in-flight Codex calls.
+- **Failures:** show the reason and continue by hand. After 3 failures in a
+  row, AI turns off for the rest of the session.
+- **Default:** on. `--no-ai` on `review`/`chunk`/`random` turns it off. If AI
+  is on and `codex` isn't installed, fail before loading the library.
+- **Privacy:** only still images are sent, as a ≤1024px JPEG made with `sips`
+  (which also covers HEIC). The conversion goes through BMP, so no EXIF, GPS or
+  camera metadata is sent. Codex runs ephemeral, with user config, rules and
+  tools (shell, apps, plugins, browser) off, so it sees only the image.
+  Videos and photos with no local file get no suggestion.
+- **Out of scope:** the macOS app, batch/unattended tagging, recording in the
+  DB whether a caption came from the AI (it would change the shared schema).
+

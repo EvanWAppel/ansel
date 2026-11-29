@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import itertools
+import logging
+import os
+import select
+import sys
+import termios
+import tty
+from collections.abc import Generator
+from concurrent.futures import Future
+from pathlib import Path
 from sqlite3 import Connection
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import click
 
@@ -13,20 +24,36 @@ from ansel.photos import (
     DELETION_ALBUM,
     Preview,
     display_path,
+    is_video,
     mark_for_deletion,
     open_preview,
     write_metadata,
 )
+from ansel.suggest import LOOKAHEAD, Suggestion
+
+log = logging.getLogger(__name__)
 
 # Failures that will hit every remaining photo until the user fixes something.
 SYSTEMIC_KINDS = frozenset({"permission", "not-running"})
 # Bridge failures in a row (skips don't count either way) before asking to stop;
 # catches a systemic cause that surfaced ambiguously (e.g. "Invalid photo id").
 FAILURE_STREAK_LIMIT = 2
+# AI suggestion failures in a row (e.g. Codex not logged in) before turning AI off.
+AI_FAILURE_LIMIT = 3
 
 
 if TYPE_CHECKING:
     import osxphotos
+
+
+class Suggester(Protocol):
+    """What the loop needs from ``suggest.Prefetcher``."""
+
+    def prefetch(self, uuid: str, path: Path) -> None: ...
+
+    def future(self, uuid: str) -> Future[Suggestion] | None: ...
+
+    def retain(self, uuids: set[str]) -> None: ...
 
 
 def describe(photo: osxphotos.PhotoInfo) -> str:
@@ -43,12 +70,21 @@ def describe(photo: osxphotos.PhotoInfo) -> str:
     )
 
 
-def run_session(photos: list[osxphotos.PhotoInfo], conn: Connection, config: Config) -> None:
+def run_session(
+    photos: list[osxphotos.PhotoInfo],
+    conn: Connection,
+    config: Config,
+    suggester: Suggester | None = None,
+) -> None:
     """Review photos one at a time, committing progress to SQLite after each.
 
     For every photo: open a Quick Look preview, show existing metadata, prompt
-    for a caption (blank skips, 'd' marks for deletion, 'q' quits cleanly) and
-    keywords (shortcuts and freeform mixed), then write via photoscript.
+    for a caption ('s' or blank skips, 'd' marks for deletion, 'q' quits
+    cleanly) and keywords (shortcuts and freeform mixed), then write via
+    photoscript. With a ``suggester``, an AI-drafted caption and keywords are
+    the prompts' defaults (Enter accepts; a leading '+' adds to the drafted
+    keywords, '-' clears them), worked on a couple of photos ahead of the
+    current one. Repeated suggestion failures turn AI off for the session.
     AppleScript failures are logged with status 'error' instead of crashing
     the session; after one that looks systemic (or several in a row) the user
     is asked whether to keep going, unless it was the last photo anyway.
@@ -58,6 +94,7 @@ def run_session(photos: list[osxphotos.PhotoInfo], conn: Connection, config: Con
     viewer: Preview | None = None
     streak = 0  # consecutive bridge failures
     failures = 0
+    ai_failures = 0  # consecutive suggestion failures
     try:
         for i, photo in enumerate(photos, start=1):
             click.echo(f"\n[{i}/{total}] {describe(photo)}")
@@ -65,18 +102,40 @@ def run_session(photos: list[osxphotos.PhotoInfo], conn: Connection, config: Con
             if viewer is not None:
                 viewer.close()
                 viewer = None
+            if suggester is not None:
+                window = photos[i - 1 : i + LOOKAHEAD]
+                suggester.retain({p.uuid for p in window})
+                for upcoming in window:
+                    _prefetch(suggester, upcoming)
             path = display_path(photo)
             if path is None:
                 click.echo(
-                    "  (preview unavailable — original not on disk;"
-                    " download it in Photos or skip)"
+                    "  (preview unavailable — original not on disk; download it in Photos or skip)"
                 )
             else:
                 viewer = open_preview(path)
 
-            caption = click.prompt(
-                "Caption (blank=skip, d=delete, q=quit)", default="", show_default=False
-            ).strip()
+            suggestion, failed = _suggestion_for(suggester, photo.uuid)
+            if suggestion is not None:
+                ai_failures = 0
+            elif failed:
+                ai_failures += 1
+                if suggester is not None and ai_failures >= AI_FAILURE_LIMIT:
+                    click.echo(
+                        f"  ! {ai_failures} AI suggestions failed in a row —"
+                        " AI suggestions off for the rest of this session"
+                    )
+                    suggester.retain(set())
+                    suggester = None
+            if suggestion is not None and suggestion.caption:
+                caption = click.prompt(
+                    "Caption (Enter=accept, s=skip, d=delete, q=quit)",
+                    default=suggestion.caption,
+                ).strip()
+            else:
+                caption = click.prompt(
+                    "Caption (blank=skip, d=delete, q=quit)", default="", show_default=False
+                ).strip()
             if caption.lower() == "q":
                 click.echo("Quitting — progress saved.")
                 return
@@ -97,17 +156,20 @@ def run_session(photos: list[osxphotos.PhotoInfo], conn: Connection, config: Con
                 db.record(conn, photo.uuid, "delete")
                 click.echo(f"  ✗ added to “{DELETION_ALBUM}” album — batch-delete it in Photos")
                 continue
-            if not caption:
+            if not caption or caption.lower() == "s":
                 db.record(conn, photo.uuid, "skipped")
                 click.echo("  · skipped")
                 continue
 
-            raw = click.prompt(
-                "Keywords (shortcuts + freeform, comma-separated)",
-                default="",
-                show_default=False,
-            )
-            keywords = expand_keywords(raw, config.shortcuts)
+            if suggestion is not None and suggestion.keywords:
+                keywords = _keywords_with_draft(suggestion.keywords, config)
+            else:
+                raw = click.prompt(
+                    "Keywords (shortcuts + freeform, comma-separated)",
+                    default="",
+                    show_default=False,
+                )
+                keywords = expand_keywords(raw, config.shortcuts)
 
             try:
                 write_metadata(photo.uuid, caption, keywords)
@@ -142,6 +204,92 @@ def run_session(photos: list[osxphotos.PhotoInfo], conn: Connection, config: Con
     finally:
         if viewer is not None:
             viewer.close()
+
+
+def _keywords_with_draft(drafted: list[str], config: Config) -> list[str]:
+    """Prompt with AI keywords as the default; Enter keeps, '+' adds, '-' clears.
+
+    Only what the user types goes through shortcut expansion, so an AI keyword
+    that happens to match a shortcut key is kept as-is.
+    """
+    shown = ", ".join(drafted)
+    raw = click.prompt(
+        "Keywords (Enter=accept, +more to add, - for none, or type your own)", default=shown
+    ).strip()
+    if raw == shown:
+        return list(drafted)
+    if raw == "-":
+        return []
+    if raw.startswith("+"):
+        added = expand_keywords(raw[1:], config.shortcuts)
+        return drafted + [k for k in added if k not in drafted]
+    return expand_keywords(raw, config.shortcuts)
+
+
+def _prefetch(suggester: Suggester, photo: osxphotos.PhotoInfo) -> None:
+    """Start an AI suggestion for a still photo whose file is on disk."""
+    path = display_path(photo)
+    if path is not None and not is_video(path):
+        suggester.prefetch(photo.uuid, path)
+
+
+def _suggestion_for(suggester: Suggester | None, uuid: str) -> tuple[Suggestion | None, bool]:
+    """Wait for the photo's AI suggestion; any key gives up on it.
+
+    Returns the suggestion (or None) and whether it failed. Failures are shown.
+    """
+    future = suggester.future(uuid) if suggester is not None else None
+    if future is None:
+        return None, False
+    if not future.done():
+        frames = itertools.cycle("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+        with _cbreak_stdin():
+            while not future.done():
+                click.echo(
+                    f"\r  {next(frames)} asking Codex… (any key to go on without it)", nl=False
+                )
+                if _key_pressed(0.1):
+                    click.echo("\r\033[K  · going on without the AI suggestion")
+                    return None, False
+        click.echo("\r\033[K", nl=False)
+    try:
+        return future.result(), False
+    except Exception as exc:  # a broken suggestion must never end the session
+        log.warning("suggestion for %s failed", uuid, exc_info=exc)
+        click.echo(f"  ! AI suggestion failed ({exc}) — caption this one yourself")
+        return None, True
+
+
+@contextlib.contextmanager
+def _cbreak_stdin() -> Generator[None]:
+    """Deliver single keypresses (not whole lines) while waiting, then restore the tty.
+
+    Restoring with TCSAFLUSH discards keys typed while waiting, so a stray Enter
+    can't silently accept the caption prompt that follows.
+    """
+    if not sys.stdin.isatty():
+        yield
+        return
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        yield
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+
+
+def _key_pressed(timeout: float) -> bool:
+    """Whether a key was pressed within ``timeout`` seconds; consumes the keypress."""
+    if not sys.stdin.isatty():
+        select.select([], [], [], timeout)
+        return False
+    fd = sys.stdin.fileno()
+    ready, _, _ = select.select([fd], [], [], timeout)
+    if ready:
+        os.read(fd, 1024)
+        return True
+    return False
 
 
 def should_ask_to_stop(advice: report.BridgeAdvice | None, streak: int) -> bool:

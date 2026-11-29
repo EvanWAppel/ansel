@@ -120,3 +120,29 @@ photoscript can't target a library by path, so that mismatch can't be prevented,
 only warned about, and it isn't harmless — the first `d` creates a stray
 "Marked for Deletion" album in the wrong library, and every failed write is
 recorded as `error` until cleared with `ansel redo`.
+
+## AI suggestions: Codex CLI, pre-filled prompts, on by default
+
+**Chose:** Shell out to `codex exec` (read-only sandbox, ephemeral, throwaway
+cwd, JSON output schema), with the draft as the prompt defaults during review,
+prefetched 2 photos ahead, on by default with `--no-ai`. **Rejected:** the
+OpenAI API through the `openai` SDK; an unattended `ansel autotag` batch that
+writes straight to Photos; a batch-then-approve queue stored in the DB; waiting
+for each suggestion inline.
+
+The Codex CLI runs on the user's existing login, so there is no API key to
+store, scope or cap. The cost is about 10 seconds per photo and a dependency on
+an installed, logged-in CLI. Prefetching hides most of the latency without the
+DB changes a batch queue would need, and those changes would break schema
+parity with the mac app. Pre-filling keeps the human looking at every photo
+before anything syncs to iCloud. An unattended batch would be faster, but its
+mistakes would land straight in the library. On-by-default sends every
+reviewed still photo to OpenAI; the user accepted that explicitly, and
+`--no-ai` is the opt-out.
+
+To keep what is sent down to the pixels, the image goes through BMP, which
+drops EXIF. A direct `sips` JPEG conversion was tested and kept the GPS
+coordinates. Codex also runs with `--ignore-user-config`, so the model can't
+reach the user's MCP servers, and with its shell and other tools disabled. The
+cost is that ansel can't use Codex config such as a preferred model.
+

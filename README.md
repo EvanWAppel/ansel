@@ -44,6 +44,9 @@ uv sync
   then fully quit and relaunch the terminal.
 - **Photos automation** — the first write triggers a prompt asking to let
   your terminal control Photos. Approve it.
+- **Codex CLI** (for AI suggestions, on by default) — install
+  [Codex](https://github.com/openai/codex) and run `codex login` once. Or
+  pass `--no-ai` to `review`/`chunk`/`random` to go without.
 
 Run commands with `uv run ansel …`, or `source .venv/bin/activate` once per
 shell and call `ansel …` directly. Either way, by default `config.toml` and
@@ -65,7 +68,7 @@ it its own `--db` so progress doesn't mix.
 ## Commands
 
 ```sh
-ansel review                # everything unreviewed, oldest first
+ansel review                # everything unreviewed, oldest first (--no-ai: no Codex)
 ansel chunk --month 2024-05 # one month only — a natural finish line
 ansel random --count 20     # a random batch from any period
 ansel stats                 # progress totals + per-month breakdown
@@ -87,7 +90,8 @@ albums, and any existing caption/keywords, then prompts twice:
 | Input        | Effect                                                  |
 | ------------ | ------------------------------------------------------- |
 | any text     | becomes the photo's caption; keywords prompt follows    |
-| blank        | skip this photo                                         |
+| Enter        | accept the AI draft caption (blank skips when there's no draft) |
+| `s`          | skip this photo                                         |
 | `d`          | mark for deletion (see below)                           |
 | `q`          | quit the session; everything answered so far is saved   |
 
@@ -102,6 +106,33 @@ Keywords (shortcuts + freeform, comma-separated): g, t, beach house
 
 Keywords are merged with any the photo already has, never replaced. Progress
 commits after every photo, so interrupting never loses work.
+
+### AI suggestions
+
+By default, Codex drafts a caption and keywords for each still photo, and
+they become the prompts' defaults:
+
+```
+Caption (Enter=accept, s=skip, d=delete, q=quit) [Two dogs running on a beach]:
+Keywords (Enter=accept, +more to add, - for none, or type your own) [dog, beach, travel]: + g
+→ dog, beach, travel, guitar
+```
+
+Press Enter to accept or type to replace. For keywords, start with `+` to add
+to the draft, or enter `-` for none. Codex is asked to reuse your `config.toml` keywords when they
+fit, so tags stay consistent.
+
+How it works: ansel converts the photo to a JPEG no larger than 1024px, going
+through BMP so that GPS location and camera EXIF data are removed. It then runs
+`codex exec` on the JPEG under your own Codex login. The session is ephemeral,
+your Codex config, MCP servers and rules are ignored, and the shell, apps,
+plugins and browser tools are turned off, so Codex can only look at the image.
+**Each still photo, minus its metadata, is sent to OpenAI.** Videos and photos with no local file get no
+suggestion. A suggestion takes about 10 seconds, so ansel works two photos
+ahead while you review. If you catch up, a spinner shows; press any key to
+carry on without the suggestion. If Codex fails, ansel prints the reason and
+you caption that photo yourself. After 3 failures in a row (for example, when
+you're not logged in), AI turns off for the rest of the session. `--no-ai` turns it all off.
 
 Photos whose originals aren't on disk (iCloud "Optimize Storage") preview
 from a local derivative when one exists; otherwise ansel says so and you can

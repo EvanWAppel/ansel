@@ -71,7 +71,9 @@ def scripted_prompts(monkeypatch: pytest.MonkeyPatch):
     def install(answers: list[str]) -> list[str]:
         queue = list(answers)
 
-        def fake_prompt(*_args: object, **_kwargs: object) -> str:
+        def fake_prompt(text: str, *_args: object, **_kwargs: object) -> str:
+            if not queue and text == review.FINISH_PROMPT:
+                return ""  # Enter: finish the session
             return queue.pop(0)
 
         monkeypatch.setattr(click, "prompt", fake_prompt)
@@ -539,6 +541,8 @@ def prompt_log(monkeypatch: pytest.MonkeyPatch):
         asked: list[tuple[str, str]] = []
 
         def fake_prompt(text: str, default: str = "", **_kw: object) -> str:
+            if not queue and text == review.FINISH_PROMPT:
+                return ""  # Enter: finish the session
             asked.append((text, default))
             answer = queue.pop(0)
             return default if answer is None else answer
@@ -818,6 +822,8 @@ def test_failed_restore_keeps_the_photo_and_stays_put(
     assert "undo failed (bridge timeout)" in out
     assert db.all_statuses(conn) == {"uuid-1": "done", "uuid-2": "skipped"}
     assert out.count("[1/2]") == 1
+    assert out.count("[2/2]") == 1  # re-asked at the prompt, not re-shown
+    assert len(spy_photos.calls["opened"]) == 2
 
 
 def test_undo_a_failed_write_clears_the_error(
@@ -831,6 +837,71 @@ def test_undo_a_failed_write_clears_the_error(
 
     out = capsys.readouterr().out
     assert db.all_statuses(conn) == {"uuid-1": "skipped", "uuid-2": "skipped"}
-    assert spy_photos.calls["restore"] == []
-    assert "may have partly reached Photos" in out
+    # Part of the failed write may have landed, so the original is restored.
+    assert spy_photos.calls["restore"] == [("uuid-1", None, [])]
+    assert "restored in Photos" in out
     assert "All photos in this session reviewed" in out  # the failure no longer counts
+
+
+def test_nothing_to_undo_reasks_without_reopening_preview(
+    conn, config, spy_photos, scripted_prompts, capsys
+) -> None:
+    scripted_prompts(["u", "u", ""])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config)
+
+    assert len(spy_photos.calls["opened"]) == 1
+    assert capsys.readouterr().out.count("[1/1]") == 1
+
+
+def test_undo_does_not_recount_ai_failures(conn, config, spy_photos, prompt_log, capsys) -> None:
+    broken = RuntimeError("codex hiccup")
+    suggester = FakeSuggester({"uuid-1": broken, "uuid-2": broken})
+    # Photo 1 fails, skip; photo 2 fails, undo back to 1, skip; skip 2.
+    prompt_log(["", "u", "", ""])
+
+    review.run_session([FakePhoto("uuid-1"), FakePhoto("uuid-2")], conn, config, suggester)
+
+    out = capsys.readouterr().out
+    assert out.count("AI suggestion failed") == 2
+    assert "AI suggestions off" not in out
+
+
+def test_undoing_an_error_rolls_back_the_failure_streak(
+    conn, config, spy_photos, scripted_prompts, scripted_confirms
+) -> None:
+    spy_photos.write_error = RuntimeError("bridge hiccup")
+    # Photo 1 fails, undo it from photo 2, photo 1 fails again: one failure in a row.
+    scripted_prompts(["a", "", "u", "b", "", ""])
+    asked = scripted_confirms([])
+
+    review.run_session([FakePhoto("uuid-1"), FakePhoto("uuid-2")], conn, config)
+
+    assert asked == []
+
+
+def test_last_photo_can_be_undone_at_the_finish_prompt(
+    conn, config, spy_photos, scripted_prompts, capsys
+) -> None:
+    scripted_prompts(["oops", "", "u", ""])
+    photo = FakePhoto("uuid-1", description="orig", keywords=["k"])
+
+    review.run_session([photo], conn, config)
+
+    assert spy_photos.calls["restore"] == [("uuid-1", "orig", ["k"])]
+    assert db.all_statuses(conn) == {"uuid-1": "skipped"}
+    assert capsys.readouterr().out.count("[1/1]") == 2
+
+
+def test_no_finish_prompt_when_nothing_was_answered(conn, config, spy_photos, monkeypatch) -> None:
+    asked: list[str] = []
+
+    def fake_prompt(text: str, *_a: object, **_kw: object) -> str:
+        asked.append(text)
+        return "q"
+
+    monkeypatch.setattr(click, "prompt", fake_prompt)
+
+    review.run_session([FakePhoto("uuid-1")], conn, config)
+
+    assert review.FINISH_PROMPT not in asked

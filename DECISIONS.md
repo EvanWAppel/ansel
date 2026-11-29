@@ -173,8 +173,8 @@ delete leaves the photo in "Marked for Deletion" and says so. **Rejected:** an
 
 An undo after the session would need the "before" values stored, which means
 new schema in a DB the mac app shares, to cover a case `ansel redo` mostly
-handles already. The cost of staying in-session is that the last photo of a
-session can't be undone with `u`. `Album.remove()` doesn't remove anything:
+handles already. To cover the last photo, the session ends with a finish
+prompt, which costs every session one extra Enter. `Album.remove()` doesn't remove anything:
 Photos' AppleScript can't do that, so photoscript deletes the album and builds
 a new one without the photo. That is slow on a big album, changes the album's
 identity, and could leave it broken if the bridge fails partway. Asking the

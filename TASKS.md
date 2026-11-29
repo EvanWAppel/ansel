@@ -75,4 +75,6 @@ Tasks handed to this repo by `~/Documents/_system` (see its `CLAUDE.md`). Do the
   goes back to it, as many steps as you like. A caption is restored exactly in
   Photos from osxphotos' pre-session values, which live in memory, so there is
   no schema change. A skip or delete only clears the DB row, and a delete stays
-  in the album with a note. A failed restore keeps the photo and stays put.
+  in the album with a note. A failed write is restored as well. A failed
+  restore changes nothing and re-asks. A finish prompt allows undoing the last
+  photo.

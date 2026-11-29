@@ -42,6 +42,8 @@ SYSTEMIC_KINDS = frozenset({"permission", "not-running"})
 FAILURE_STREAK_LIMIT = 2
 # AI suggestion failures in a row (e.g. Codex not logged in) before turning AI off.
 AI_FAILURE_LIMIT = 3
+# Asked after the last photo, so it can still be undone.
+FINISH_PROMPT = "Done — Enter to finish, u to undo the last photo"
 
 
 if TYPE_CHECKING:
@@ -64,7 +66,7 @@ class Step:
 
     index: int
     uuid: str
-    status: str
+    status: str  # done, skipped, delete, error-write, or error-mark
     caption: str | None
     keywords: list[str]
 
@@ -109,6 +111,9 @@ def run_session(
     streak = 0  # consecutive bridge failures
     failures = 0
     ai_failures = 0  # consecutive suggestion failures
+    # Each photo's final suggestion outcome, so revisiting via `u` neither waits
+    # nor counts a failure twice.
+    outcomes: dict[str, tuple[Suggestion | None, bool]] = {}
     history: list[Step] = []
     i = 0  # index of the current photo
 
@@ -118,8 +123,31 @@ def run_session(
         history.append(Step(i, photo.uuid, status, photo.description, list(photo.keywords)))
         i += 1
 
+    def undo_last() -> bool:
+        """Revert the most recent answer and go back to it; False if Photos refused."""
+        nonlocal i, failures, streak
+        step = history[-1]
+        if not _undo(conn, step):
+            return False
+        history.pop()
+        if step.status.startswith("error"):
+            failures -= 1
+            streak = max(streak - 1, 0)
+        i = step.index
+        return True
+
     try:
-        while i < total:
+        while True:
+            if i == total:
+                # Last chance to undo the final photo before the session ends.
+                if not history:
+                    break
+                choice = click.prompt(FINISH_PROMPT, default="", show_default=False)
+                if choice.strip().lower() == "u":
+                    undo_last()
+                    continue
+                break
+
             photo = photos[i]
             n = i + 1  # 1-based, for display
             click.echo(f"\n[{n}/{total}] {describe(photo)}")
@@ -141,44 +169,50 @@ def run_session(
             else:
                 viewer = open_preview(path)
 
-            suggestion, failed = _suggestion_for(suggester, photo.uuid)
-            if suggestion is not None:
-                ai_failures = 0
-            elif failed:
-                ai_failures += 1
-                if suggester is not None and ai_failures >= AI_FAILURE_LIMIT:
-                    click.echo(
-                        f"  ! {ai_failures} AI suggestions failed in a row —"
-                        " AI suggestions off for the rest of this session"
-                    )
-                    suggester.retain(set())
-                    suggester = None
-            if suggestion is not None and suggestion.caption:
-                caption = click.prompt(
-                    "Caption (Enter=accept, s=skip, d=delete, u=undo, q=quit)",
-                    default=suggestion.caption,
-                ).strip()
+            if photo.uuid in outcomes:
+                suggestion, _ = outcomes[photo.uuid]
             else:
-                caption = click.prompt(
-                    "Caption (blank=skip, d=delete, u=undo, q=quit)",
-                    default="",
-                    show_default=False,
-                ).strip()
+                suggestion, failed = _suggestion_for(suggester, photo.uuid)
+                if suggestion is not None or failed:
+                    outcomes[photo.uuid] = (suggestion, failed)
+                if suggestion is not None:
+                    ai_failures = 0
+                elif failed:
+                    ai_failures += 1
+                    if suggester is not None and ai_failures >= AI_FAILURE_LIMIT:
+                        click.echo(
+                            f"  ! {ai_failures} AI suggestions failed in a row —"
+                            " AI suggestions off for the rest of this session"
+                        )
+                        suggester.retain(set())
+                        suggester = None
+
+            went_back = False
+            while True:
+                if suggestion is not None and suggestion.caption:
+                    caption = click.prompt(
+                        "Caption (Enter=accept, s=skip, d=delete, u=undo, q=quit)",
+                        default=suggestion.caption,
+                    ).strip()
+                else:
+                    caption = click.prompt(
+                        "Caption (blank=skip, d=delete, u=undo, q=quit)",
+                        default="",
+                        show_default=False,
+                    ).strip()
+                if caption.lower() != "u":
+                    break
+                if not history:
+                    click.echo("  (nothing to undo yet)")
+                elif undo_last():
+                    went_back = True
+                    break
+                # Nothing to undo, or Photos refused: ask again for this photo.
+            if went_back:
+                continue
             if caption.lower() == "q":
                 click.echo("Quitting — progress saved.")
                 return
-            if caption.lower() == "u":
-                if not history:
-                    click.echo("  (nothing to undo yet)")
-                    continue
-                step = history[-1]
-                if not _undo(conn, step):
-                    continue  # stay on this photo; the step can be retried
-                history.pop()
-                if step.status == "error":
-                    failures -= 1
-                i = step.index
-                continue
             if caption.lower() == "d":
                 try:
                     mark_for_deletion(photo.uuid)
@@ -187,7 +221,7 @@ def run_session(
                     streak += 1
                     failures += 1
                     advice = _report_bridge_failure("marking", photo.uuid, exc)
-                    answered("error")
+                    answered("error-mark")
                     if n < total and should_ask_to_stop(advice, streak):
                         if not _keep_going():
                             return
@@ -223,7 +257,7 @@ def run_session(
                 streak += 1
                 failures += 1
                 advice = _report_bridge_failure("write", photo.uuid, exc)
-                answered("error")
+                answered("error-write")
                 if n < total and should_ask_to_stop(advice, streak):
                     if not _keep_going():
                         return
@@ -252,20 +286,25 @@ def run_session(
 
 
 def _undo(conn: Connection, step: Step) -> bool:
-    """Revert one answered photo; returns False (and says why) if Photos refused."""
-    if step.status == "done":
+    """Revert one answered photo; returns False (and says why) if Photos refused.
+
+    A saved caption, and a failed write that may have partly landed, are both
+    restored to the photo's original caption and keywords.
+    """
+    if step.status in ("done", "error-write"):
         try:
             restore_metadata(step.uuid, step.caption, step.keywords)
         except Exception as exc:  # AppleScript bridge calls can fail in many ways
             advice = report.classify_bridge_error(str(exc))
             fix = f" — {advice.fix}" if advice is not None else ""
-            click.echo(f"  ! undo failed ({exc}){fix}; the photo keeps its new caption")
+            click.echo(f"  ! undo failed ({exc}){fix}; nothing was undone")
             return False
     db.clear(conn, step.uuid)
     note = {
         "done": " — original caption and keywords restored in Photos",
+        "error-write": " — original caption and keywords restored in Photos",
         "delete": f" — it's still in “{DELETION_ALBUM}”; remove it there by hand",
-        "error": " — the failed change may have partly reached Photos; check it there",
+        "error-mark": f" — check whether it reached “{DELETION_ALBUM}”",
     }.get(step.status, "")
     click.echo(f"  ↶ undone{note}")
     return True

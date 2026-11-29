@@ -145,6 +145,17 @@ def write_metadata(uuid: str, caption: str | None, keywords: Sequence[str]) -> N
         photo.keywords = sorted(existing | set(keywords))
 
 
+def restore_metadata(uuid: str, caption: str | None, keywords: Sequence[str]) -> None:
+    """Set a photo's caption and keywords to exactly these values (used by undo).
+
+    Unlike ``write_metadata``, keywords replace rather than merge, and an empty
+    caption clears it. Raises on bridge failures; callers should catch and log.
+    """
+    photo = photoscript.Photo(uuid)
+    photo.description = caption or ""
+    photo.keywords = list(keywords)
+
+
 def mark_for_deletion(uuid: str) -> None:
     """Add a photo to the deletion album, creating the album if needed.
 

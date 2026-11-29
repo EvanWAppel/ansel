@@ -144,3 +144,15 @@ keep the human as the reviewer.
 - **Out of scope:** the macOS app, batch/unattended tagging, recording in the
   DB whether a caption came from the AI (it would change the shared schema).
 
+## Requirements: undo (2026-11-28)
+
+- `u` at the caption prompt, in session only, steps back one photo per press.
+- Captioned photo: write back its original caption and keywords exactly, then
+  clear its DB row.
+- Skipped, deleted or errored photo: clear the DB row only. A deleted photo
+  stays in "Marked for Deletion", and the user is told to remove it by hand.
+- If the restore fails, nothing changes, the reason is shown, and the session
+  stays on the current photo.
+- Out of scope: an `ansel undo` command after the session, rebuilding the
+  deletion album, and any DB schema change.
+

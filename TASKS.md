@@ -10,9 +10,6 @@ machinery are mocked (see `tests/test_review.py` for the pattern).
 
 ## P2 — nice-to-haves
 
-- **Undo the last action** — an `ansel undo` that reverts the most recent
-  `record`/write within a session (caption written to Photos can't be un-written
-  via the bridge easily; scope this carefully).
 - **Keyword suggestions** — surface the most-used keywords at the prompt.
 
 ---
@@ -74,3 +71,8 @@ Tasks handed to this repo by `~/Documents/_system` (see its `CLAUDE.md`). Do the
   300 → 175 MB, with identical fields (see DECISIONS.md). After loading, stderr
   shows "Loaded N photos in Xs". A date-bounded query for `chunk --month` and
   in-process caching were dropped: each would save under 0.05s.
+- ✅ In-session undo: `u` at the caption prompt reverts the previous answer and
+  goes back to it, as many steps as you like. A caption is restored exactly in
+  Photos from osxphotos' pre-session values, which live in memory, so there is
+  no schema change. A skip or delete only clears the DB row, and a delete stays
+  in the album with a note. A failed restore keeps the photo and stays put.

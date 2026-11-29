@@ -89,7 +89,7 @@ def spy_photos(monkeypatch: pytest.MonkeyPatch):
     via the returned namespace.
     """
 
-    calls: dict[str, list] = {"write": [], "delete": [], "opened": []}
+    calls: dict[str, list] = {"write": [], "delete": [], "opened": [], "restore": []}
 
     def fake_display_path(_photo: FakePhoto) -> Path | None:
         return spy.display_path_result
@@ -104,6 +104,11 @@ def spy_photos(monkeypatch: pytest.MonkeyPatch):
         if spy.write_error is not None:
             raise spy.write_error
 
+    def fake_restore_metadata(uuid: str, caption: str | None, keywords: list[str]) -> None:
+        calls["restore"].append((uuid, caption, list(keywords)))
+        if spy.restore_error is not None:
+            raise spy.restore_error
+
     def fake_mark_for_deletion(uuid: str) -> None:
         calls["delete"].append(uuid)
         if spy.mark_error is not None:
@@ -114,11 +119,13 @@ def spy_photos(monkeypatch: pytest.MonkeyPatch):
         display_path_result=Path("/tmp/fake.jpg"),
         write_error=None,
         mark_error=None,
+        restore_error=None,
     )
     monkeypatch.setattr(review, "display_path", fake_display_path)
     monkeypatch.setattr(review, "open_preview", fake_open_preview)
     monkeypatch.setattr(review, "write_metadata", fake_write_metadata)
     monkeypatch.setattr(review, "mark_for_deletion", fake_mark_for_deletion)
+    monkeypatch.setattr(review, "restore_metadata", fake_restore_metadata)
     return spy
 
 
@@ -157,9 +164,7 @@ def test_caption_and_keywords_saved(conn, config, spy_photos, scripted_prompts) 
     # Shortcut 'g' expanded to 'guitar'; freeform 'park' passed through.
     assert spy_photos.calls["write"] == [("uuid-1", "A dog at the park", ["guitar", "park"])]
     assert db.all_statuses(conn) == {"uuid-1": "done"}
-    row = conn.execute(
-        "SELECT caption, keywords FROM reviews WHERE uuid = 'uuid-1'"
-    ).fetchone()
+    row = conn.execute("SELECT caption, keywords FROM reviews WHERE uuid = 'uuid-1'").fetchone()
     assert row == ("A dog at the park", "guitar, park")
 
 
@@ -221,15 +226,11 @@ def test_mark_for_deletion_failure_logged_as_error(
 
     review.run_session(photos, conn, config)
 
-    row = conn.execute(
-        "SELECT status, error FROM reviews WHERE uuid = 'uuid-1'"
-    ).fetchone()
+    row = conn.execute("SELECT status, error FROM reviews WHERE uuid = 'uuid-1'").fetchone()
     assert row == ("error", "no album access")
 
 
-def test_full_loop_mixes_caption_delete_skip(
-    conn, config, spy_photos, scripted_prompts
-) -> None:
+def test_full_loop_mixes_caption_delete_skip(conn, config, spy_photos, scripted_prompts) -> None:
     """One session over four photos exercising every outcome in sequence."""
     scripted_prompts(
         [
@@ -556,7 +557,7 @@ def test_enter_accepts_ai_caption_and_keywords(conn, config, spy_photos, prompt_
 
     review.run_session([FakePhoto("uuid-1")], conn, config, FakeSuggester({"uuid-1": DOG}))
 
-    assert asked[0] == ("Caption (Enter=accept, s=skip, d=delete, q=quit)", DOG.caption)
+    assert asked[0] == ("Caption (Enter=accept, s=skip, d=delete, u=undo, q=quit)", DOG.caption)
     assert asked[1][1] == "dog, beach, travel"
     assert spy_photos.calls["write"] == [("uuid-1", DOG.caption, DOG.keywords)]
     assert db.all_statuses(conn) == {"uuid-1": "done"}
@@ -601,7 +602,7 @@ def test_without_suggester_prompts_are_unchanged(conn, config, spy_photos, promp
 
     review.run_session([FakePhoto("uuid-1")], conn, config)
 
-    assert asked[0] == ("Caption (blank=skip, d=delete, q=quit)", "")
+    assert asked[0] == ("Caption (blank=skip, d=delete, u=undo, q=quit)", "")
     assert asked[1][1] == ""
 
 
@@ -617,9 +618,9 @@ def test_suggestion_failure_is_shown_and_review_goes_on(
 
     out = capsys.readouterr().out
     assert "AI suggestion failed (codex exited 1: not logged in)" in out
-    assert asked[0] == ("Caption (blank=skip, d=delete, q=quit)", "")
+    assert asked[0] == ("Caption (blank=skip, d=delete, u=undo, q=quit)", "")
     # Photo 2 still gets its suggestion offered.
-    assert asked[1] == ("Caption (Enter=accept, s=skip, d=delete, q=quit)", DOG.caption)
+    assert asked[1] == ("Caption (Enter=accept, s=skip, d=delete, u=undo, q=quit)", DOG.caption)
 
 
 def test_prefetches_current_photo_and_two_ahead(conn, config, spy_photos, prompt_log) -> None:
@@ -660,7 +661,7 @@ def test_any_key_goes_on_without_a_slow_suggestion(
 
     review.run_session([FakePhoto("uuid-1")], conn, config, SlowSuggester({}))
 
-    assert asked[0] == ("Caption (blank=skip, d=delete, q=quit)", "")
+    assert asked[0] == ("Caption (blank=skip, d=delete, u=undo, q=quit)", "")
     assert "going on without the AI suggestion" in capsys.readouterr().out
 
 
@@ -671,9 +672,10 @@ def test_passed_photos_jobs_are_dropped(conn, config, spy_photos, prompt_log) ->
 
     review.run_session(photos, conn, config, suggester)
 
+    # The previous photo stays, so stepping back with `u` reuses its suggestion.
     assert suggester.retained == [
         {"uuid-1", "uuid-2", "uuid-3"},
-        {"uuid-2", "uuid-3", "uuid-4"},
+        {"uuid-1", "uuid-2", "uuid-3", "uuid-4"},
     ]
 
 
@@ -698,9 +700,7 @@ def test_accepted_ai_keywords_are_not_expanded_as_shortcuts(
     assert spy_photos.calls["write"] == [("uuid-1", "A letter", ["g", "sign", "travel"])]
 
 
-def test_ai_turns_off_after_repeated_failures(
-    conn, config, spy_photos, prompt_log, capsys
-) -> None:
+def test_ai_turns_off_after_repeated_failures(conn, config, spy_photos, prompt_log, capsys) -> None:
     broken = RuntimeError("codex exited 1: not logged in")
     results: dict[str, Suggestion | Exception] = {f"uuid-{n}": broken for n in range(1, 4)}
     results["uuid-4"] = DOG
@@ -713,7 +713,10 @@ def test_ai_turns_off_after_repeated_failures(
     out = capsys.readouterr().out
     assert out.count("AI suggestion failed") == 3
     assert "AI suggestions off for the rest of this session" in out
-    assert asked[3] == ("Caption (blank=skip, d=delete, q=quit)", "")  # no draft for photo 4
+    assert asked[3] == (
+        "Caption (blank=skip, d=delete, u=undo, q=quit)",
+        "",
+    )  # no draft for photo 4
     assert suggester.retained[-1] == set()  # everything cancelled
 
 
@@ -734,3 +737,100 @@ def test_a_success_resets_the_ai_failure_count(
     review.run_session(photos, conn, config, FakeSuggester(results))
 
     assert "AI suggestions off" not in capsys.readouterr().out
+
+
+# --- undo -------------------------------------------------------------------------
+
+
+def test_undo_restores_original_metadata_and_shows_photo_again(
+    conn, config, spy_photos, scripted_prompts, capsys
+) -> None:
+    scripted_prompts(["oops", "g", "u", "better caption", "t", ""])
+    photos = [FakePhoto("uuid-1", description="old caption", keywords=["k"]), FakePhoto("uuid-2")]
+
+    review.run_session(photos, conn, config)
+
+    assert spy_photos.calls["restore"] == [("uuid-1", "old caption", ["k"])]
+    assert spy_photos.calls["write"] == [
+        ("uuid-1", "oops", ["guitar"]),
+        ("uuid-1", "better caption", ["travel"]),
+    ]
+    assert db.all_statuses(conn) == {"uuid-1": "done", "uuid-2": "skipped"}
+    out = capsys.readouterr().out
+    assert out.count("[1/2]") == 2
+    assert "restored in Photos" in out
+
+
+def test_undo_a_skip_only_clears_the_record(conn, config, spy_photos, scripted_prompts) -> None:
+    # After undo we're back on photo 1 (now deleted); photo 2 then needs one more answer.
+    scripted_prompts(["", "u", "d", ""])
+    photos = [FakePhoto("uuid-1"), FakePhoto("uuid-2")]
+    review.run_session(photos, conn, config)
+
+    assert spy_photos.calls["restore"] == []
+    assert db.all_statuses(conn) == {"uuid-1": "delete", "uuid-2": "skipped"}
+
+
+def test_undo_a_delete_leaves_album_and_says_so(
+    conn, config, spy_photos, scripted_prompts, capsys
+) -> None:
+    scripted_prompts(["d", "u", "", ""])
+    photos = [FakePhoto("uuid-1"), FakePhoto("uuid-2")]
+
+    review.run_session(photos, conn, config)
+
+    assert spy_photos.calls["restore"] == []
+    assert db.all_statuses(conn) == {"uuid-1": "skipped", "uuid-2": "skipped"}
+    assert "still in “Marked for Deletion”" in capsys.readouterr().out
+
+
+def test_undo_steps_back_more_than_once(conn, config, spy_photos, scripted_prompts, capsys) -> None:
+    scripted_prompts(["", "", "u", "u", "first", "", "", ""])
+    photos = [FakePhoto(f"uuid-{n}") for n in range(1, 4)]
+
+    review.run_session(photos, conn, config)
+
+    assert db.all_statuses(conn) == {"uuid-1": "done", "uuid-2": "skipped", "uuid-3": "skipped"}
+    out = capsys.readouterr().out
+    assert out.count("[1/3]") == 2
+    assert out.count("[2/3]") == 3
+
+
+def test_undo_with_nothing_to_undo(conn, config, spy_photos, scripted_prompts, capsys) -> None:
+    scripted_prompts(["u", ""])
+
+    review.run_session([FakePhoto("uuid-1")], conn, config)
+
+    assert "nothing to undo" in capsys.readouterr().out
+    assert db.all_statuses(conn) == {"uuid-1": "skipped"}
+
+
+def test_failed_restore_keeps_the_photo_and_stays_put(
+    conn, config, spy_photos, scripted_prompts, capsys
+) -> None:
+    spy_photos.restore_error = RuntimeError("bridge timeout")
+    scripted_prompts(["cap", "", "u", ""])
+    photos = [FakePhoto("uuid-1"), FakePhoto("uuid-2")]
+
+    review.run_session(photos, conn, config)
+
+    out = capsys.readouterr().out
+    assert "undo failed (bridge timeout)" in out
+    assert db.all_statuses(conn) == {"uuid-1": "done", "uuid-2": "skipped"}
+    assert out.count("[1/2]") == 1
+
+
+def test_undo_a_failed_write_clears_the_error(
+    conn, config, spy_photos, scripted_prompts, capsys
+) -> None:
+    spy_photos.write_error = RuntimeError("bridge hiccup")
+    scripted_prompts(["cap", "", "u", "", ""])
+    photos = [FakePhoto("uuid-1"), FakePhoto("uuid-2")]
+
+    review.run_session(photos, conn, config)
+
+    out = capsys.readouterr().out
+    assert db.all_statuses(conn) == {"uuid-1": "skipped", "uuid-2": "skipped"}
+    assert spy_photos.calls["restore"] == []
+    assert "may have partly reached Photos" in out
+    assert "All photos in this session reviewed" in out  # the failure no longer counts

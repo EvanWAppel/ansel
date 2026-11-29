@@ -46,6 +46,7 @@ def fingerprint(photos: list) -> str:
     for p in sorted(photos, key=lambda p: p.uuid):
         row = (
             p.uuid,
+            p.original_filename,
             p.date.isoformat() if p.date else None,
             p.description,
             sorted(p.keywords),
@@ -83,13 +84,16 @@ def compare() -> None:
     results: dict[bool, list[dict]] = {False: [], True: []}
     for round_no in range(1, ROUNDS + 1):
         for skip in (False, True) if round_no % 2 else (True, False):
-            out = subprocess.run(
+            child = subprocess.run(
                 [sys.executable, __file__, "--child", "skip" if skip else "current"],
                 capture_output=True,
                 text=True,
-                check=True,
-            ).stdout
-            result = json.loads(out.strip().splitlines()[-1])
+                check=False,
+            )
+            if child.returncode != 0:
+                sys.stderr.write(child.stderr)
+                raise SystemExit(f"child load failed (exit {child.returncode}); see stderr above")
+            result = json.loads(child.stdout.strip().splitlines()[-1])
             results[skip].append(result)
             name = "skip searchinfo" if skip else "current"
             print(

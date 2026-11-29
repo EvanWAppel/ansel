@@ -7,6 +7,7 @@ import json
 import random as random_module
 import re
 import shutil
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -49,7 +50,9 @@ def _load_photos(month: str | None) -> list[osxphotos.PhotoInfo]:
     from ansel.photos import load_library  # deferred: importing osxphotos is slow
 
     click.echo(LOADING_MESSAGE, err=True)
+    start = time.perf_counter()
     photos = load_library()
+    click.echo(f"Loaded {len(photos):,} photos in {time.perf_counter() - start:.1f}s", err=True)
     if month is not None:
         photos = [p for p in photos if p.date and report.month_key(p.date) == month]
     photos.sort(key=lambda p: (p.date is None, p.date or datetime.min))

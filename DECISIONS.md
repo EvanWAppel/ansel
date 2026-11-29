@@ -146,3 +146,20 @@ coordinates. Codex also runs with `--ignore-user-config`, so the model can't
 reach the user's MCP servers, and with its shell and other tools disabled. The
 cost is that ansel can't use Codex config such as a preferred model.
 
+## Load with osxphotos' private `_skip_searchinfo`, failing loudly
+
+**Chose:** `PhotosDB(_skip_searchinfo=True)`, with no fallback, and a lower
+bound of `osxphotos>=0.75.9`. **Rejected:** staying on the public API; catching
+a `TypeError` and falling back to the normal load; a date-bounded query for
+`chunk --month`.
+
+Profiling a 5.4k-photo library (fresh processes, alternating, 3 rounds) showed
+that building `PhotosDB()` was the only real cost, at 2.1s. Most of that was
+search info (Photos' ML labels), which ansel never reads. Skipping it took
+0.8s, cut peak memory from 300 MB to 175 MB, and gave a byte-identical
+fingerprint of every field ansel reads. The flag is private, so an osxphotos
+upgrade could remove it. A fallback would hide that and quietly bring back the
+slow load, so ansel raises instead, and the version floor marks the version
+tested. The date-bounded query was measured too, and it saved nothing (0.02s
+either way), because filtering in memory is already nearly free.
+

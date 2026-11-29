@@ -105,6 +105,23 @@ def test_load_photos_sorts_undated_last(monkeypatch: pytest.MonkeyPatch) -> None
     assert [p.uuid for p in cli._load_photos(None)] == ["may", "june", "none"]
 
 
+def test_load_photos_reports_count_and_time_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ansel import photos
+
+    library = [SimpleNamespace(uuid=str(n), date=None) for n in range(1234)]
+    monkeypatch.setattr(photos, "load_library", lambda: list(library))
+    ticks = iter([10.0, 12.3])
+    monkeypatch.setattr(cli.time, "perf_counter", lambda: next(ticks))
+
+    cli._load_photos(None)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Loaded 1,234 photos in 2.3s" in captured.err
+
+
 def test_export_csv_dash_and_unicode_roundtrip(db_path: Path, runner: CliRunner) -> None:
     caption = 'Café "noon",\nsecond line'
     db.record(db.connect(db_path), "a", "done", caption=caption, keywords=["été"])

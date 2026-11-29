@@ -22,8 +22,14 @@ VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".avi", ".mpg", ".mpeg", ".mkv", ".3gp
 
 
 def load_library() -> list[osxphotos.PhotoInfo]:
-    """Load all photos from the library Photos last opened (slow on large libraries)."""
-    return osxphotos.PhotosDB().photos()
+    """Load all photos from the library Photos last opened.
+
+    ``_skip_searchinfo`` is private osxphotos API: it skips Photos' search/ML
+    labels, which ansel never reads, cutting the load by ~60% and memory by
+    ~40% (see DECISIONS.md). If osxphotos drops it, this raises TypeError
+    rather than silently falling back to the slow load.
+    """
+    return osxphotos.PhotosDB(_skip_searchinfo=True).photos()
 
 
 def display_path(photo: osxphotos.PhotoInfo) -> Path | None:

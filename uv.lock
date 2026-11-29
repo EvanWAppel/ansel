@@ -26,7 +26,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.1" },
-    { name = "osxphotos", specifier = ">=0.68" },
+    { name = "osxphotos", specifier = ">=0.75.9" },
     { name = "photoscript", specifier = ">=0.4" },
 ]
 

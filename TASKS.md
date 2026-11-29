@@ -8,19 +8,6 @@ Development is TDD: write a failing test, make it pass, refactor. Pure-logic
 tests never touch the Photos library; the AppleScript bridge and preview
 machinery are mocked (see `tests/test_review.py` for the pattern).
 
-## P1 — scale
-
-- **10k+ library profiling.** `_load_photos` loads the whole library and sorts
-  in memory on every command (`review`, `chunk`, `stats`, `random`). Profile
-  against a large library and measure: `PhotosDB()` construction, `.photos()`
-  materialization, and the per-command filter/sort. Consider:
-  - caching the loaded library within a single process (stats already loads it
-    once — fine — but confirm no double-load paths creep in).
-  - narrowing the osxphotos query for `chunk --month` instead of loading all
-    then filtering, if osxphotos supports a date-bounded query.
-  - a progress indicator during the initial load (currently a single "this can
-    take a moment" line).
-
 ## P2 — nice-to-haves
 
 - **Undo the last action** — an `ansel undo` that reverts the most recent
@@ -80,3 +67,10 @@ Tasks handed to this repo by `~/Documents/_system` (see its `CLAUDE.md`). Do the
   - **Why:** `_system` builds its registry from each repo's own `project.toml` (its D-003). This one was drafted from the repo's docs, not checked here.
   - **Change:** check every value against reality (deploy host, domain, auth, DB, paid keys and whether each is isolated + capped); replace any `unknown` you can settle; set `verified = true`; add `PLAT-REG-01` to `[platform] done`.
   - **Done when:** `cd ~/Documents/_system && uv run sys registry` lists this repo with no errors and state `ok` (or `⚠ guardrail` with the gap recorded in BLOCKED.md).
+- ✅ Library load profiled (`scripts/profile_load.py`, prints only timings and
+  counts). On 5.4k photos the load was ~2.1s warm (~4s cold) for `PhotosDB()`
+  plus ~1.2s to import osxphotos; filtering, sorting and grouping were under
+  0.1s. Now loads with `PhotosDB(_skip_searchinfo=True)`: 2.1s → 0.8s and
+  300 → 175 MB, with identical fields (see DECISIONS.md). After loading, stderr
+  shows "Loaded N photos in Xs". A date-bounded query for `chunk --month` and
+  in-process caching were dropped: each would save under 0.05s.

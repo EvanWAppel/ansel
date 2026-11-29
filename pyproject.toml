@@ -5,7 +5,7 @@ description = "Incrementally caption and tag a macOS Photos library"
 requires-python = ">=3.12"
 dependencies = [
     "click>=8.1",
-    "osxphotos>=0.68",
+    "osxphotos>=0.75.9",
     "photoscript>=0.4",
 ]
 

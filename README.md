@@ -120,16 +120,17 @@ Keywords (Enter=accept, +more to add, - for none, or type your own) [dog, beach,
 ```
 
 Press Enter to accept or type to replace. For keywords, start with `+` to add
-to the draft, or enter `-` for none. Codex is asked to reuse your `config.toml` keywords when they
-fit, so tags stay consistent.
+to the draft, or enter `-` for none. Codex is asked to reuse your existing
+keywords when they fit, so tags stay consistent. Those are your `config.toml`
+shortcut keywords, plus the 30 keywords used most across your library.
 
 How it works: ansel converts the photo to a JPEG no larger than 1024px, going
 through BMP so that GPS location and camera EXIF data are removed. It then runs
 `codex exec` on the JPEG under your own Codex login. The session is ephemeral,
 your Codex config, MCP servers and rules are ignored, and the shell, apps,
 plugins and browser tools are turned off, so Codex can only look at the image.
-**Each still photo, minus its metadata, is sent to OpenAI.** Videos and photos with no local file get no
-suggestion. A suggestion takes about 10 seconds, so ansel works two photos
+**Each still photo, minus its metadata, is sent to OpenAI, along with that
+keyword list.** Videos and photos with no local file get no suggestion. A suggestion takes about 10 seconds, so ansel works two photos
 ahead while you review. If you catch up, a spinner shows; press any key to
 carry on without the suggestion. If Codex fails, ansel prints the reason and
 you caption that photo yourself. After 3 failures in a row (for example, when

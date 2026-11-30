@@ -157,3 +157,19 @@ def test_classify_ignores_codes_quoted_from_arguments() -> None:
 @pytest.mark.parametrize("message", ["bridge timeout", "", "something odd (-9999)"])
 def test_classify_bridge_error_unknown_returns_none(message: str) -> None:
     assert report.classify_bridge_error(message) is None
+
+
+def test_top_keywords_most_used_first_ties_alphabetical() -> None:
+    library = [
+        SimpleNamespace(keywords=["dog", "beach"]),
+        SimpleNamespace(keywords=["dog", "cat"]),
+        SimpleNamespace(keywords=["beach", "dog"]),
+        SimpleNamespace(keywords=["zebra", "cat"]),
+        SimpleNamespace(keywords=[]),
+    ]
+
+    assert report.top_keywords(library, limit=3) == ["dog", "beach", "cat"]
+
+
+def test_top_keywords_empty_library() -> None:
+    assert report.top_keywords([], limit=30) == []

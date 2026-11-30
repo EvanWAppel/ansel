@@ -15,15 +15,21 @@ from ansel.suggest import Prefetcher, Suggestion
 
 
 def test_prompt_lists_shortcut_keywords_to_prefer() -> None:
-    prompt = suggest.build_prompt({"g": "guitar", "t": "travel"})
+    prompt = suggest.build_prompt(["guitar", "travel"])
 
     assert "guitar" in prompt
     assert "travel" in prompt
     assert "caption" in prompt.lower()
 
 
-def test_prompt_without_shortcuts_has_no_empty_list() -> None:
-    prompt = suggest.build_prompt({})
+def test_prompt_keeps_vocabulary_order() -> None:
+    prompt = suggest.build_prompt(["travel", "dog", "beach"])
+
+    assert "travel, dog, beach" in prompt
+
+
+def test_prompt_without_vocabulary_has_no_empty_list() -> None:
+    prompt = suggest.build_prompt([])
 
     assert "Prefer these" not in prompt
 
@@ -199,7 +205,7 @@ class FakeProcesses:
 def test_suggest_strips_metadata_then_runs_codex(tmp_path: Path) -> None:
     procs = FakeProcesses()
 
-    result = suggest.suggest(tmp_path / "IMG.heic", procs, shortcuts={"g": "guitar"})
+    result = suggest.suggest(tmp_path / "IMG.heic", procs, vocabulary=["guitar"])
 
     assert result == Suggestion("A cat", ["cat"])
     to_bmp, to_jpeg, codex = procs.commands

@@ -23,11 +23,11 @@ def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def library(monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
     photos = [
-        SimpleNamespace(uuid="a", date=datetime(2024, 5, 3)),
-        SimpleNamespace(uuid="b", date=datetime(2024, 6, 9)),
+        SimpleNamespace(uuid="a", date=datetime(2024, 5, 3), keywords=["dog"]),
+        SimpleNamespace(uuid="b", date=datetime(2024, 6, 9), keywords=[]),
     ]
 
-    def fake_load(month: str | None) -> list[SimpleNamespace]:
+    def fake_load() -> list[SimpleNamespace]:
         cli.click.echo(cli.LOADING_MESSAGE, err=True)
         return photos
 
@@ -102,7 +102,7 @@ def test_load_photos_sorts_undated_last(monkeypatch: pytest.MonkeyPatch) -> None
         SimpleNamespace(uuid="may", date=datetime(2024, 5, 3)),
     ]
     monkeypatch.setattr(photos, "load_library", lambda: list(library))
-    assert [p.uuid for p in cli._load_photos(None)] == ["may", "june", "none"]
+    assert [p.uuid for p in cli._load_photos()] == ["may", "june", "none"]
 
 
 def test_load_photos_reports_count_and_time_on_stderr(
@@ -115,7 +115,7 @@ def test_load_photos_reports_count_and_time_on_stderr(
     ticks = iter([10.0, 12.3])
     monkeypatch.setattr(cli.time, "perf_counter", lambda: next(ticks))
 
-    cli._load_photos(None)
+    cli._load_photos()
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -345,9 +345,21 @@ def test_missing_codex_fails_loudly_before_loading(
 ) -> None:
     monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
     monkeypatch.setattr(cli.shutil, "which", lambda _name: None)
-    monkeypatch.setattr(cli, "_load_photos", lambda _m: pytest.fail("loaded the library"))
+    monkeypatch.setattr(cli, "_load_photos", lambda: pytest.fail("loaded the library"))
     result = runner.invoke(cli.main, ["review"])
     assert result.exit_code != 0
     assert "codex" in result.output
     assert "--no-ai" in result.output
     assert sessions == []
+
+
+def test_vocabulary_is_shortcuts_then_top_library_keywords() -> None:
+    from ansel.config import Config
+
+    config = Config(shortcuts={"g": "guitar", "t": "travel"})
+    library = [
+        SimpleNamespace(keywords=["dog", "travel"]),
+        SimpleNamespace(keywords=["dog", "beach"]),
+    ]
+
+    assert cli._vocabulary(library, config) == ["guitar", "travel", "dog", "beach"]

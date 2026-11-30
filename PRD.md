@@ -162,3 +162,13 @@ keep the human as the reviewer.
 - Out of scope: an `ansel undo` command after the session, rebuilding the
   deletion album, and any DB schema change.
 
+## Requirements: keyword vocabulary (2026-11-29)
+
+- Codex's "prefer these keywords" list is the `config.toml` shortcut
+  expansions first, then the library's 30 most-used keywords (most frequent
+  first, ties alphabetical, no duplicates).
+- Counted over the whole loaded library, including in `chunk --month`.
+- The keyword list goes to OpenAI with each photo, and the "AI suggestions
+  on" notice says so.
+- Out of scope: showing keywords at the prompt.
+

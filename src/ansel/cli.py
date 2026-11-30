@@ -8,6 +8,7 @@ import random as random_module
 import re
 import shutil
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,6 +29,9 @@ CONFIG_PATH = Path("config.toml")
 
 SKIP_RESURFACE_WINDOW = timedelta(days=7)
 
+# How many of the library's most-used keywords Codex is asked to prefer.
+TOP_KEYWORDS = 30
+
 _MONTH_RE = re.compile(r"\d{4}-\d{2}")
 
 # Goes to stderr so machine-readable stdout (e.g. ``stats --json``) stays clean.
@@ -42,19 +46,14 @@ class Paths:
     config: Path
 
 
-def _load_photos(month: str | None) -> list[osxphotos.PhotoInfo]:
-    """Load the Photos library, optionally filtered to one YYYY-MM month, sorted by date.
-
-    Undated photos sort last.
-    """
+def _load_photos() -> list[osxphotos.PhotoInfo]:
+    """Load the Photos library sorted by date, undated photos last."""
     from ansel.photos import load_library  # deferred: importing osxphotos is slow
 
     click.echo(LOADING_MESSAGE, err=True)
     start = time.perf_counter()
     photos = load_library()
     click.echo(f"Loaded {len(photos):,} photos in {time.perf_counter() - start:.1f}s", err=True)
-    if month is not None:
-        photos = [p for p in photos if p.date and report.month_key(p.date) == month]
     photos.sort(key=lambda p: (p.date is None, p.date or datetime.min))
     return photos
 
@@ -68,13 +67,31 @@ def _require_codex(ai: bool) -> None:
         )
 
 
-def _session(batch: list[osxphotos.PhotoInfo], conn: Connection, config: Config, ai: bool) -> None:
+def _vocabulary(library: Sequence[report.Tagged], config: Config) -> list[str]:
+    """Keywords Codex should prefer: shortcut expansions, then the library's most used."""
+    vocabulary: list[str] = []
+    for keyword in [*config.shortcuts.values(), *report.top_keywords(library, TOP_KEYWORDS)]:
+        if keyword not in vocabulary:
+            vocabulary.append(keyword)
+    return vocabulary
+
+
+def _session(
+    batch: list[osxphotos.PhotoInfo],
+    library: list[osxphotos.PhotoInfo],
+    conn: Connection,
+    config: Config,
+    ai: bool,
+) -> None:
     """Run the review loop, with Codex suggestions prefetched when ``ai`` is on."""
     if not ai:
         run_session(batch, conn, config)
         return
-    click.echo("AI suggestions on — each still photo is sent to OpenAI via Codex (--no-ai: off).")
-    runner = functools.partial(suggest.suggest, shortcuts=config.shortcuts)
+    click.echo(
+        "AI suggestions on — each still photo, plus your most-used keywords,"
+        " is sent to OpenAI via Codex (--no-ai: off)."
+    )
+    runner = functools.partial(suggest.suggest, vocabulary=_vocabulary(library, config))
     with suggest.Prefetcher(runner) as prefetcher:
         run_session(batch, conn, config, prefetcher)
 
@@ -83,7 +100,9 @@ def _run_review(paths: Paths, month: str | None, ai: bool) -> None:
     _require_codex(ai)
     config = load_config(ensure_config(paths.config))
     conn = db.connect(paths.db)
-    photos = _load_photos(month)
+    library = _load_photos()
+    # Filter here rather than at load: Codex's keyword vocabulary uses the whole library.
+    photos = [p for p in library if month is None or (p.date and report.month_key(p.date) == month)]
     seen = db.reviewed_uuids(conn)
     pending = [p for p in photos if p.uuid not in seen]
     if not pending:
@@ -91,7 +110,7 @@ def _run_review(paths: Paths, month: str | None, ai: bool) -> None:
         click.echo(f"Nothing left to review {scope}🎉")
         return
     click.echo(f"{len(pending)} photo(s) to review. Shortcuts: {config.shortcuts}")
-    _session(pending, conn, config, ai)
+    _session(pending, library, conn, config, ai)
 
 
 _ai_option = click.option(
@@ -160,7 +179,7 @@ def random_batch(paths: Paths, count: int, ai: bool) -> None:
     _require_codex(ai)
     config = load_config(ensure_config(paths.config))
     conn = db.connect(paths.db)
-    photos = _load_photos(None)
+    photos = _load_photos()
     excluded = db.excluded_uuids(conn, resurface_skips_after=SKIP_RESURFACE_WINDOW)
     pending = [p for p in photos if p.uuid not in excluded]
     if not pending:
@@ -171,7 +190,7 @@ def random_batch(paths: Paths, count: int, ai: bool) -> None:
         f"{len(batch)} random photo(s) this session"
         f" ({len(pending)} eligible). Shortcuts: {config.shortcuts}"
     )
-    _session(batch, conn, config, ai)
+    _session(batch, photos, conn, config, ai)
 
 
 @main.command()
@@ -191,7 +210,7 @@ def chunk(paths: Paths, month: str, ai: bool) -> None:
 def stats(paths: Paths, as_json: bool) -> None:
     """Show overall progress and a per-month breakdown."""
     conn = db.connect(paths.db)
-    summary = report.build_stats(_load_photos(None), db.all_statuses(conn))
+    summary = report.build_stats(_load_photos(), db.all_statuses(conn))
     if as_json:
         click.echo(json.dumps(summary, indent=2))
         return

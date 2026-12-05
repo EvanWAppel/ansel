@@ -180,3 +180,27 @@ a new one without the photo. That is slow on a big album, changes the album's
 identity, and could leave it broken if the bridge fails partway. Asking the
 user to remove one photo by hand is cheap and safe.
 
+## Keyword suggestions go into the AI prompt, not onto the screen
+
+**Chose:** add the library's 30 most-used keywords to the vocabulary Codex is
+asked to prefer, after the shortcut keywords. **Rejected:** printing the top
+keywords above the Keywords prompt (the original backlog item); doing both;
+dropping the idea.
+
+With AI drafting on by default, the keyword the user is most likely to accept
+is the one in the draft. So the most useful place for "what you usually call
+things" is the model's instructions, which keeps tags consistent without
+adding text to every prompt. The cost is that the keyword list now goes to
+OpenAI with every photo. The notice says so, and `--no-ai` still sends
+nothing. Counting over the whole library rather than the session's month
+means `chunk` now loads everything and filters by month afterwards, which
+profiling showed costs well under 0.1s.
+
+**Follow-up (review):** photos in the Hidden album are never sent to AI.
+osxphotos' `photos()` only leaves out trashed photos, so since AI suggestions
+went in, hidden photos had been sent to Codex like any other. **Chose:** still
+review hidden photos, with no draft and their keywords left out of the
+vocabulary. **Rejected:** dropping hidden photos from ansel entirely (the
+simplest privacy story, but then they can't be captioned at all); and leaving
+them as they were.
+

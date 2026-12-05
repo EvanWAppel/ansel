@@ -17,7 +17,7 @@ import logging
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,20 +61,32 @@ class Suggestion:
     keywords: list[str]
 
 
-def build_prompt(shortcuts: Mapping[str, str]) -> str:
-    """Instructions for Codex, preferring the user's existing keyword vocabulary."""
+# Longer vocabulary keywords are left out of the prompt.
+MAX_KEYWORD_LENGTH = 50
+
+
+def usable_keyword(keyword: str) -> bool:
+    """Whether a library keyword can go in the prompt's comma-separated list.
+
+    A comma would read as two keywords; control characters (e.g. newlines)
+    would break the instruction text.
+    """
+    return 0 < len(keyword) <= MAX_KEYWORD_LENGTH and "," not in keyword and keyword.isprintable()
+
+
+def build_prompt(vocabulary: Sequence[str]) -> str:
+    """Instructions for Codex, preferring the user's existing keywords (in order)."""
+    vocabulary = [k for k in vocabulary if usable_keyword(k)]
     lines = [
         "Look at the attached photo from a personal photo library.",
         "Do not run any commands or read any files; just look at the image.",
         "Reply with a short, plain caption (one sentence, no hashtags) and 3-8",
         "lowercase keywords describing its subject, setting, and activity.",
     ]
-    vocabulary = sorted(set(shortcuts.values()))
     if vocabulary:
         lines.append(
-            "Prefer these existing keywords, spelled exactly, whenever they fit: "
-            + ", ".join(vocabulary)
-            + "."
+            "Prefer these existing keywords whenever they fit, reusing them exactly as"
+            " written (even if not lowercase): " + ", ".join(vocabulary) + "."
         )
     return "\n".join(lines)
 
@@ -189,7 +201,7 @@ class CommandRunner(Protocol):
     def run(self, cmd: list[str]) -> None: ...
 
 
-def suggest(path: Path, procs: CommandRunner, shortcuts: Mapping[str, str]) -> Suggestion:
+def suggest(path: Path, procs: CommandRunner, vocabulary: Sequence[str]) -> Suggestion:
     """Ask Codex for a caption and keywords for the still image at ``path``."""
     with tempfile.TemporaryDirectory(prefix="ansel-ai-") as tmp:
         workdir = Path(tmp)
@@ -208,7 +220,7 @@ def suggest(path: Path, procs: CommandRunner, shortcuts: Mapping[str, str]) -> S
                 schema=schema,
                 output=output,
                 workdir=workdir,
-                prompt=build_prompt(shortcuts),
+                prompt=build_prompt(vocabulary),
             )
         )
         suggestion = parse_suggestion(output.read_text())

@@ -8,9 +8,7 @@ Development is TDD: write a failing test, make it pass, refactor. Pure-logic
 tests never touch the Photos library; the AppleScript bridge and preview
 machinery are mocked (see `tests/test_review.py` for the pattern).
 
-## P2 — nice-to-haves
-
-- **Keyword suggestions** — surface the most-used keywords at the prompt.
+Nothing open right now. Add new items here.
 
 ---
 
@@ -78,3 +76,10 @@ Tasks handed to this repo by `~/Documents/_system` (see its `CLAUDE.md`). Do the
   in the album with a note. A failed write is restored as well. A failed
   restore changes nothing and re-asks. A finish prompt allows undoing the last
   photo.
+- ✅ Keyword vocabulary for AI. The original idea was to show the most-used
+  keywords at the prompt. Instead, Codex now prefers your shortcut keywords
+  plus the library's 30 most-used keywords (`report.top_keywords`, counted
+  over the whole library, even for `chunk --month`). Nothing is added at the
+  prompt. Hidden photos are never sent to AI, and their keywords aren't
+  counted.
+

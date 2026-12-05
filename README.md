@@ -120,20 +120,28 @@ Keywords (Enter=accept, +more to add, - for none, or type your own) [dog, beach,
 ```
 
 Press Enter to accept or type to replace. For keywords, start with `+` to add
-to the draft, or enter `-` for none. Codex is asked to reuse your `config.toml` keywords when they
-fit, so tags stay consistent.
+to the draft, or enter `-` for none. Codex is asked to reuse your existing
+keywords when they fit, so tags stay consistent. Those are your `config.toml`
+shortcut keywords, plus the 30 keywords used most across your library.
 
 How it works: ansel converts the photo to a JPEG no larger than 1024px, going
 through BMP so that GPS location and camera EXIF data are removed. It then runs
 `codex exec` on the JPEG under your own Codex login. The session is ephemeral,
 your Codex config, MCP servers and rules are ignored, and the shell, apps,
 plugins and browser tools are turned off, so Codex can only look at the image.
-**Each still photo, minus its metadata, is sent to OpenAI.** Videos and photos with no local file get no
-suggestion. A suggestion takes about 10 seconds, so ansel works two photos
-ahead while you review. If you catch up, a spinner shows; press any key to
-carry on without the suggestion. If Codex fails, ansel prints the reason and
-you caption that photo yourself. After 3 failures in a row (for example, when
-you're not logged in), AI turns off for the rest of the session. `--no-ai` turns it all off.
+**Each still photo, minus its metadata, is sent to OpenAI, along with that
+keyword list.** Videos and photos with no local file get no suggestion.
+Photos in your **Hidden** album are never sent: they still come up for
+review, marked "(hidden — no AI suggestion)", and their keywords are left out
+of the list. Keywords containing commas or control characters, or longer than
+50 characters, are left out too.
+
+A suggestion takes about 10 seconds, so ansel works two photos ahead while
+you review. If you catch up, a spinner shows; press any key to carry on
+without the suggestion. If Codex fails, ansel prints the reason and you
+caption that photo yourself. After 3 failures in a row (for example, when
+you're not logged in), AI turns off for the rest of the session. `--no-ai`
+turns it all off.
 
 Photos whose originals aren't on disk (iCloud "Optimize Storage") preview
 from a local derivative when one exists; otherwise ansel says so and you can

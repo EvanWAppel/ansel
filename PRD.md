@@ -162,3 +162,18 @@ keep the human as the reviewer.
 - Out of scope: an `ansel undo` command after the session, rebuilding the
   deletion album, and any DB schema change.
 
+## Requirements: keyword vocabulary (2026-11-29)
+
+- Codex's "prefer these keywords" list is the `config.toml` shortcut
+  expansions first, then the library's 30 most-used keywords (most frequent
+  first, ties alphabetical, no duplicates).
+- Counted over the whole loaded library, including in `chunk --month`.
+- The keyword list goes to OpenAI with each photo, and the "AI suggestions
+  on" notice says so.
+- Hidden photos are left out of the count. Keywords containing commas or
+  control characters, or over 50 characters, are dropped from the prompt.
+  Vocabulary keywords may keep their case.
+- **Hidden photos (all AI):** never sent to OpenAI. They still come up for
+  review, with no draft and a "(hidden — no AI suggestion)" note.
+- Out of scope: showing keywords at the prompt.
+

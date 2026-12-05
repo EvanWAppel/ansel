@@ -80,5 +80,6 @@ Tasks handed to this repo by `~/Documents/_system` (see its `CLAUDE.md`). Do the
   keywords at the prompt. Instead, Codex now prefers your shortcut keywords
   plus the library's 30 most-used keywords (`report.top_keywords`, counted
   over the whole library, even for `chunk --month`). Nothing is added at the
-  prompt.
+  prompt. Hidden photos are never sent to AI, and their keywords aren't
+  counted.
 

@@ -170,5 +170,10 @@ keep the human as the reviewer.
 - Counted over the whole loaded library, including in `chunk --month`.
 - The keyword list goes to OpenAI with each photo, and the "AI suggestions
   on" notice says so.
+- Hidden photos are left out of the count. Keywords containing commas or
+  control characters, or over 50 characters, are dropped from the prompt.
+  Vocabulary keywords may keep their case.
+- **Hidden photos (all AI):** never sent to OpenAI. They still come up for
+  review, with no draft and a "(hidden — no AI suggestion)" note.
 - Out of scope: showing keywords at the prompt.
 

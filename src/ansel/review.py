@@ -169,6 +169,8 @@ def run_session(
             else:
                 viewer = open_preview(path)
 
+            if suggester is not None and photo.hidden:
+                click.echo("  (hidden — no AI suggestion)")
             if photo.uuid in outcomes:
                 suggestion, _ = outcomes[photo.uuid]
             else:
@@ -331,7 +333,9 @@ def _keywords_with_draft(drafted: list[str], config: Config) -> list[str]:
 
 
 def _prefetch(suggester: Suggester, photo: osxphotos.PhotoInfo) -> None:
-    """Start an AI suggestion for a still photo whose file is on disk."""
+    """Start an AI suggestion for a still, non-hidden photo whose file is on disk."""
+    if photo.hidden:
+        return  # never send a photo from the Hidden album to OpenAI
     path = display_path(photo)
     if path is not None and not is_video(path):
         suggester.prefetch(photo.uuid, path)

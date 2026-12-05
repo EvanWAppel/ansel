@@ -61,8 +61,22 @@ class Suggestion:
     keywords: list[str]
 
 
+# Longer vocabulary keywords are left out of the prompt.
+MAX_KEYWORD_LENGTH = 50
+
+
+def usable_keyword(keyword: str) -> bool:
+    """Whether a library keyword can go in the prompt's comma-separated list.
+
+    A comma would read as two keywords; control characters (e.g. newlines)
+    would break the instruction text.
+    """
+    return 0 < len(keyword) <= MAX_KEYWORD_LENGTH and "," not in keyword and keyword.isprintable()
+
+
 def build_prompt(vocabulary: Sequence[str]) -> str:
     """Instructions for Codex, preferring the user's existing keywords (in order)."""
+    vocabulary = [k for k in vocabulary if usable_keyword(k)]
     lines = [
         "Look at the attached photo from a personal photo library.",
         "Do not run any commands or read any files; just look at the image.",
@@ -71,9 +85,8 @@ def build_prompt(vocabulary: Sequence[str]) -> str:
     ]
     if vocabulary:
         lines.append(
-            "Prefer these existing keywords, spelled exactly, whenever they fit: "
-            + ", ".join(vocabulary)
-            + "."
+            "Prefer these existing keywords whenever they fit, reusing them exactly as"
+            " written (even if not lowercase): " + ", ".join(vocabulary) + "."
         )
     return "\n".join(lines)
 

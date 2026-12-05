@@ -42,6 +42,7 @@ class FakePhoto:
     albums: list[str] = field(default_factory=list)
     description: str | None = None
     keywords: list[str] = field(default_factory=list)
+    hidden: bool = False
 
 
 class FakePreview:
@@ -905,3 +906,18 @@ def test_no_finish_prompt_when_nothing_was_answered(conn, config, spy_photos, mo
     review.run_session([FakePhoto("uuid-1")], conn, config)
 
     assert review.FINISH_PROMPT not in asked
+
+
+
+def test_hidden_photos_are_never_sent_to_ai(
+    conn, config, spy_photos, prompt_log, capsys
+) -> None:
+    suggester = FakeSuggester({"uuid-1": DOG, "uuid-2": DOG})
+    asked = prompt_log(["mine", "", ENTER, ENTER])
+    photos = [FakePhoto("uuid-1", hidden=True), FakePhoto("uuid-2")]
+
+    review.run_session(photos, conn, config, suggester)
+
+    assert suggester.prefetched == ["uuid-2"]
+    assert asked[0] == ("Caption (blank=skip, d=delete, u=undo, q=quit)", "")
+    assert "(hidden — no AI suggestion)" in capsys.readouterr().out

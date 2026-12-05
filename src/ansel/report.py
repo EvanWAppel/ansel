@@ -139,14 +139,21 @@ def classify_bridge_error(message: str) -> BridgeAdvice | None:
 
 
 class Tagged(Protocol):
-    """The attribute of ``osxphotos.PhotoInfo`` that keyword counting needs."""
+    """The attributes of ``osxphotos.PhotoInfo`` that keyword counting needs."""
 
     @property
     def keywords(self) -> list[str]: ...
 
+    @property
+    def hidden(self) -> bool: ...
+
 
 def top_keywords(photos: Iterable[Tagged], limit: int) -> list[str]:
-    """The library's most-used keywords, most frequent first (ties alphabetical)."""
-    counts = Counter(keyword for photo in photos for keyword in photo.keywords)
+    """The library's most-used keywords, most frequent first (ties alphabetical).
+
+    Hidden photos don't count: their keywords are often the private ones, and
+    this list is sent to OpenAI.
+    """
+    counts = Counter(keyword for photo in photos if not photo.hidden for keyword in photo.keywords)
     ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     return [keyword for keyword, _ in ranked[:limit]]

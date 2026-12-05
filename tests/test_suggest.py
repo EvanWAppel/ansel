@@ -28,6 +28,22 @@ def test_prompt_keeps_vocabulary_order() -> None:
     assert "travel, dog, beach" in prompt
 
 
+def test_prompt_drops_unusable_vocabulary() -> None:
+    long = "x" * 51
+    prompt = suggest.build_prompt(["dog", "paris, france", "two\nlines", long, "NYC"])
+
+    assert "dog, NYC." in prompt
+    assert "paris" not in prompt
+    assert "two" not in prompt
+    assert long not in prompt
+
+
+def test_prompt_lets_vocabulary_keep_its_case() -> None:
+    prompt = suggest.build_prompt(["NYC"])
+
+    assert "exactly as written" in prompt
+
+
 def test_prompt_without_vocabulary_has_no_empty_list() -> None:
     prompt = suggest.build_prompt([])
 

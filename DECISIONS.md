@@ -196,3 +196,11 @@ nothing. Counting over the whole library rather than the session's month
 means `chunk` now loads everything and filters by month afterwards, which
 profiling showed costs well under 0.1s.
 
+**Follow-up (review):** photos in the Hidden album are never sent to AI.
+osxphotos' `photos()` only leaves out trashed photos, so since AI suggestions
+went in, hidden photos had been sent to Codex like any other. **Chose:** still
+review hidden photos, with no draft and their keywords left out of the
+vocabulary. **Rejected:** dropping hidden photos from ansel entirely (the
+simplest privacy story, but then they can't be captioned at all); and leaving
+them as they were.
+

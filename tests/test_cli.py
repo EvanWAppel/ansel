@@ -23,8 +23,8 @@ def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def library(monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
     photos = [
-        SimpleNamespace(uuid="a", date=datetime(2024, 5, 3), keywords=["dog"]),
-        SimpleNamespace(uuid="b", date=datetime(2024, 6, 9), keywords=[]),
+        SimpleNamespace(uuid="a", date=datetime(2024, 5, 3), keywords=["dog"], hidden=False),
+        SimpleNamespace(uuid="b", date=datetime(2024, 6, 9), keywords=[], hidden=False),
     ]
 
     def fake_load() -> list[SimpleNamespace]:
@@ -358,8 +358,24 @@ def test_vocabulary_is_shortcuts_then_top_library_keywords() -> None:
 
     config = Config(shortcuts={"g": "guitar", "t": "travel"})
     library = [
-        SimpleNamespace(keywords=["dog", "travel"]),
-        SimpleNamespace(keywords=["dog", "beach"]),
+        SimpleNamespace(keywords=["dog", "travel"], hidden=False),
+        SimpleNamespace(keywords=["dog", "beach"], hidden=False),
     ]
 
     assert cli._vocabulary(library, config) == ["guitar", "travel", "dog", "beach"]
+
+
+def test_chunk_counts_vocabulary_over_the_whole_library(
+    db_path, library, runner, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
+    calls: list[tuple[list[str], list[str]]] = []
+
+    def fake_session(batch, full, _conn, _config, _ai) -> None:
+        calls.append(([p.uuid for p in batch], [p.uuid for p in full]))
+
+    monkeypatch.setattr(cli, "_session", fake_session)
+    result = runner.invoke(cli.main, ["chunk", "--month", "2024-05", "--no-ai"])
+
+    assert result.exit_code == 0, result.output
+    assert calls == [(["a"], ["a", "b"])]
